@@ -82,12 +82,12 @@ def test_observer_does_not_consume_the_voice_frame_or_defer_the_turn(monkeypatch
     import _oww_stub
     _oww_stub.install()
     try:
-        import em_controller as controller
+        import em_wake_listen as controller
     finally:
         _oww_stub.uninstall()
 
     async def run():
-        device = controller.Device("office", "127.0.0.1", [], AsyncMock())
+        device = controller.em_device.Device("office", "127.0.0.1", [], AsyncMock())
         device.oww_model = "jarvis"
         device.oww_on_device = "shadow"
         device.oww_threshold = 0.975
@@ -104,9 +104,9 @@ def test_observer_does_not_consume_the_voice_frame_or_defer_the_turn(monkeypatch
         model.predict = predict
         model.reset = lambda: None
         monkeypatch.setattr(observation, "ENABLED", True)
-        monkeypatch.setattr(controller, "_acquire_wake_model", AsyncMock(return_value=model))
+        monkeypatch.setattr(controller.em_wake_model, "acquire_wake_model", AsyncMock(return_value=model))
         monkeypatch.setattr(controller.voice_backend, "can_serve_turn", lambda _: True)
-        monkeypatch.setattr(controller, "_ringing_devices", lambda: [])
+        monkeypatch.setattr(controller.em_alarm, "ringing_devices", lambda: [])
         started, delivered = asyncio.Event(), asyncio.Event()
 
         async def voice(device, **kwargs):
@@ -117,7 +117,7 @@ def test_observer_does_not_consume_the_voice_frame_or_defer_the_turn(monkeypatch
             delivered.set()
             await asyncio.Future()
 
-        monkeypatch.setattr(controller, "_run_voice_locked", voice)
+        monkeypatch.setattr(controller.em_turn, "run_voice_locked", voice)
         for i in range(16):
             device.mic_queue.put_nowait(wire(tap, i, 0))
         device.mic_queue.put_nowait(wire(tap, 16, 1))

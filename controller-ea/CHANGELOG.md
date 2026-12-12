@@ -1,5 +1,289 @@
 # Changelog
 
+## 2.28.0-ea.5 (Early Access)
+
+The fleet page now says which Echoes a fleet change will not reach, and Roll back asks before it acts. Pair with firmware v2.20.0-ea.4 and emOS emos-v0.12-ea.3, which this controller offers. Neither has changed since 2.28.0-ea.4.
+
+**No database changes since 2.28.0-ea.2. Coming from 2.28.0-ea.1 or earlier, this release upgrades the controller's database to v34, and that cannot be undone in place.** A backup of the v33 database, `echomuse.db.pre-v33.bak`, is written beside it first. To go back you must restore that backup, losing anything recorded since; an older controller refuses to start on a v34 database.
+
+### Improved
+
+- **The fleet page names the Echoes that keep their own settings** for each section, and after Save & push to fleet says which Echoes it left unchanged (#1315).
+- An offline Echo's greyed-out Update button says why: "Echo offline — connect it to update." (#1322)
+- Wake word names are shown in title case, as in "Hey Jarvis", and the Logs heading reads "Device and controller logs" (#1322).
+
+### Fixed
+
+- **Roll back restarted the Echo on its previous version at one click**, right beside Update. It now asks first (#1322).
+- **The Refused link status told you to delete the Echo and approve it again**, which can change its Home Assistant entity IDs. It now says to hold the action button for 7 s and select Approve pairing, and to delete only if no prompt appears (#1322).
+- WiFi Scan and Switch network showed to every user but only work for admins. They now show only to admins, and everyone else sees a note (#1322).
+
+### Known issues
+
+- The end of the wake word can reach speech-to-text in front of the command, as in "Auto, play…" or "Remnant" (#1173).
+- A command spoken straight on from the wake word can lose its first word (#987, #1070).
+- Both 3.5 mm jack channels can be silent on emOS (#999).
+- The emOS update refuses an amonet 1 Echo that boots from slot B (#973).
+- An Echo that restarts and rejoins a playing Sendspin group can fall out of sync until the next track.
+- A Sendspin stream that Music Assistant starts within a moment of the Echo connecting can lose its first two seconds.
+- A turn is occasionally logged as empty although its recording holds clear speech (#815).
+- A speech-to-text engine that detects the end of speech itself (Cloud STT v2, some Wyoming engines) can cut a command off at a pause.
+
+## 2.28.0-ea.4 (Early Access)
+
+A fresh install can save its fleet settings again, and the Dot 3rd gen's mute light can no longer disagree with its ring. Pair with firmware v2.20.0-ea.4 and emOS emos-v0.12-ea.3, which this controller offers.
+
+**No database changes since 2.28.0-ea.2. Coming from 2.28.0-ea.1 or earlier, this release upgrades the controller's database to v34, and that cannot be undone in place.** A backup of the v33 database, `echomuse.db.pre-v33.bak`, is written beside it first. To go back you must restore that backup, losing anything recorded since; an older controller refuses to start on a v34 database.
+
+### Improved
+
+- **The Echo points its microphones at you sooner.** It now locks onto your direction as soon as you start speaking, instead of waiting for the speech gate to open (#1302).
+- The wake word Sensitivity hint says which way to move the slider, and that near-misses are listed on Activity (#1306).
+
+### Fixed
+
+- **On a new 2.28.0-ea.2 or ea.3 install, saving Fleet Config always failed** with "would_drop_keys" (#1294).
+- **An Echo's settings opened before the fleet settings had loaded could save with missing or wrong values** (#1296).
+- **On the Dot 3rd gen, pressing mute twice quickly could leave the ring and the mute button light showing opposite states** until a reboot, with the Echo not answering its wake word. The mute now follows the button's own latch. Needs firmware v2.20.0-ea.4 (#1300).
+- **Installing wake word files while a dashboard terminal was open on that Echo** re-sent every file and cut the terminal off. The install now waits until the terminal is closed, and says so (#896).
+- **emOS on a FireOS 6 Echo: a WiFi change to a network that gave it no address could leave it offline.** emOS now puts the previous network back by itself after 3 minutes without one, and tries both DHCP reply modes. Needs emOS emos-v0.12-ea.3 (#1163, #1235).
+
+### Known issues
+
+- The end of the wake word can reach speech-to-text in front of the command, as in "Auto, play…" or "Remnant" (#1173).
+- A command spoken straight on from the wake word can lose its first word (#987, #1070).
+- Both 3.5 mm jack channels can be silent on emOS (#999).
+- The emOS update refuses an amonet 1 Echo that boots from slot B (#973).
+- An Echo that restarts and rejoins a playing Sendspin group can fall out of sync until the next track.
+- A Sendspin stream that Music Assistant starts within a moment of the Echo connecting can lose its first two seconds.
+- A fleet setting saved while an Echo has its own value for it changes nothing on that Echo, and the fleet page does not say so.
+- A turn is occasionally logged as empty although its recording holds clear speech (#815).
+- A speech-to-text engine that detects the end of speech itself (Cloud STT v2, some Wyoming engines) can cut a command off at a pause.
+
+### Thanks
+
+@mvanhorn and @normakm (#1302), @Devily0204 (#1300, from #1224).
+
+## 2.28.0-ea.3 (Early Access)
+
+Voice commands work on Home Assistant 2026.12, so update before you move to it. Pair with firmware v2.20.0-ea.3 and emOS emos-v0.12-ea.2, which this controller offers. emOS is unchanged.
+
+**No database changes since 2.28.0-ea.2. Coming from 2.28.0-ea.1 or earlier, this release upgrades the controller's database to v34, and that cannot be undone in place.** A backup of the v33 database, `echomuse.db.pre-v33.bak`, is written beside it first. To go back you must restore that backup, losing anything recorded since; an older controller refuses to start on a v34 database.
+
+### Improved
+
+- **The Dot 3rd gen's volume goes lower.** Its lowest step was too loud. Every setting below 100% is now quieter than before, so you may want to turn it up once; 100% is unchanged. Needs firmware v2.20.0-ea.3 (#1284).
+
+### Fixed
+
+- **On Home Assistant 2026.12, every voice command ended with "No text recognized".** Home Assistant now applies a microphone volume setting that voice satellites send. EchoMuse didn't send one, so Home Assistant used zero and silenced the audio. EchoMuse now asks for the audio unchanged (#1287).
+- The emOS update no longer refuses every Dot 3rd gen with "the load addresses or the command line changed" (#1283).
+
+### Known issues
+
+- The end of the wake word can reach speech-to-text in front of the command, as in "Auto, play…" or "Remnant" (#1173).
+- A command spoken straight on from the wake word can lose its first word (#987, #1070).
+- Both 3.5 mm jack channels can be silent on emOS (#999).
+- The emOS update refuses an amonet 1 Echo that boots from slot B (#973).
+- An Echo that restarts and rejoins a playing Sendspin group can fall out of sync until the next track.
+- A Sendspin stream that Music Assistant starts within a moment of the Echo connecting can lose its first two seconds.
+- A fleet setting saved while an Echo has its own value for it changes nothing on that Echo, and the fleet page does not say so.
+- A turn is occasionally logged as empty although its recording holds clear speech (#815).
+- A speech-to-text engine that detects the end of speech itself (Cloud STT v2, some Wyoming engines) can cut a command off at a pause.
+
+### Thanks
+
+@breakthestatic (#1283, #1284).
+
+## 2.28.0-ea.2 (Early Access)
+
+Sign in to the dashboard through your own identity provider, and find an Echo by flashing its ring. Pair with firmware v2.20.0-ea.2 and emOS emos-v0.12-ea.2, which this controller offers.
+
+**This release upgrades the controller's database to v34, and that cannot be undone in place.** A backup of the v33 database, `echomuse.db.pre-v33.bak`, is written beside it first. To go back to 2.28.0-ea.1 you must restore that backup, losing anything recorded since; an older controller refuses to start on a v34 database. Each migration now runs in a single transaction, so one that fails leaves the database as it was (#1202).
+
+### New
+
+- **Sign in through an OpenID Connect provider** (Authentik, Keycloak and the like), with dashboard roles taken from the provider's groups. Password sign-in stays on unless you turn it off. With it off, a local account cannot get you in if the provider is down: unset `OIDC_PASSWORD_LOGIN` and restart the controller (#868).
+- **Identify an Echo from the dashboard.** Its ring flashes violet for 30 seconds over everything else, mute included. Needs firmware v2.20.0-ea.2 (#860).
+- **SSH into an Echo running emOS**, switched on per Echo from its settings (#1168).
+- **Keep as many wake samples as you choose** (it was a fixed 50 per Echo), **and export an Echo's samples as one zip,** grouped by label (#1174, #962).
+
+### Improved
+
+- One frame at the wake threshold now barges in during a reply, as a deliberate wake word often holds the lower barge-in bar for a single frame (#1223).
+- A wake word the Echo acted on during an announcement now takes the turn (#1236).
+- The leftover echo of an interrupted reply no longer ends the interrupting turn early (#1226).
+- An armv7 Echo's encrypted link uses ChaCha20: decrypting a reply takes 1.0% of a core instead of 3.4% (#1213).
+- Uploading firmware no longer freezes the dashboard while it is processed.
+
+### Fixed
+
+- The setup wizard no longer stops at Connect Device with "Cannot read properties of undefined" (#1206).
+
+### Known issues
+
+- The end of the wake word can reach speech-to-text in front of the command, as in "Auto, play…" or "Remnant" (#1173).
+- A command spoken straight on from the wake word can lose its first word (#987, #1070).
+- Both 3.5 mm jack channels can be silent on emOS (#999).
+- The emOS update refuses an amonet 1 Echo that boots from slot B (#973).
+- An Echo that restarts and rejoins a playing Sendspin group can fall out of sync until the next track.
+- A Sendspin stream that Music Assistant starts within a moment of the Echo connecting can lose its first two seconds.
+- A fleet setting saved while an Echo has its own value for it changes nothing on that Echo, and the fleet page does not say so.
+- A turn is occasionally logged as empty although its recording holds clear speech (#815).
+
+### Thanks
+
+@anthony-hull (#868), @midiland (#1174, #962), @AndyVaile (#1206).
+
+## 2.28.0-ea.1 (Early Access)
+
+The Echo Dot 3rd gen joins the setup wizard, and Home Assistant gets each Echo's CPU temperature. Pair with firmware v2.20.0-ea.1 and emOS emos-v0.12-ea.1, which this controller offers.
+
+**This release upgrades the controller's database to v33, and that cannot be undone in place.** A backup of the v32 database, `echomuse.db.pre-v32.bak`, is written beside it first. To go back to 2.27.0-ea.6 or 2.27.0 you must restore that backup, losing anything recorded since; an older controller refuses to start on a v33 database.
+
+### New
+
+- **Set up an Echo Dot 3rd gen with the setup wizard.** It installs emOS, the only option for this model, and runs through to the Echo registering (#1160).
+- **Home Assistant shows each Echo's CPU temperature and its hottest thermal zone** as diagnostic sensors, disabled by default. They need firmware that reports them, and appear only on Echoes that can (#1138).
+
+### Improved
+
+- The setup wizard installs emOS only; the FireOS-native install is no longer offered on screen (#1183).
+- A timer ringing on one Echo now wins the wake word, so "stop" reaches the Echo that is ringing (#862).
+- With update checks turned off, opening the dashboard no longer contacts GitHub (#1150).
+
+### Fixed
+
+- The controller no longer asks a private Echo to start its microphone before that Echo has reported how it listens (#1185).
+- A clean restart is no longer reported as an unplanned boot (#1135).
+- Switching the wake word model in the dashboard now updates Home Assistant's wake word select (#1151).
+- A reconnecting Echo's old audio connection is closed instead of left half-open (#751).
+- An Echo's start script stops only its own LED controller rather than every process of that name (#1002).
+
+### Known issues
+
+- A command spoken straight on from the wake word can lose its first word (#987, #1070).
+- Both 3.5 mm jack channels can be silent on emOS (#999).
+- The emOS update refuses an amonet 1 Echo that boots from slot B (#973).
+- An Echo that restarts and rejoins a playing Sendspin group can fall out of sync until the next track.
+- A Sendspin stream that Music Assistant starts within a moment of the Echo connecting can lose its first two seconds.
+- A fleet setting saved while an Echo has its own value for it changes nothing on that Echo, and the fleet page does not say so.
+- A turn is occasionally logged as empty although its recording holds clear speech (#815).
+
+### Thanks
+
+@kargeor (#1138), @GreatBizarro (#1151), @DaSonOfPoseidon (#1002).
+
+## 2.27.0-ea.6 (Early Access)
+
+Wake word scoring on the controller uses less CPU. Controller only: pair with firmware v2.19.0-ea.4 and emOS emos-v0.11-ea.2, which this controller offers.
+
+### Improved
+
+- **Scoring the wake word on the controller takes about 39% less CPU per streaming Echo,** with identical scores. This helps most with Echoes set to "On the controller" or with older firmware (#176, #1108).
+- The controller image moves to the current Python 3.12 base image (#1088).
+
+### Known issues
+
+- A command spoken straight on from the wake word can lose its first word (#987, #1070).
+- Both 3.5 mm jack channels can be silent on emOS (#999).
+- The emOS update refuses an amonet 1 Echo that boots from slot B (#973).
+- An Echo that restarts and rejoins a playing Sendspin group can fall out of sync until the next track.
+- A fleet setting saved while an Echo has its own value for it changes nothing on that Echo, and the fleet page does not say so.
+- A turn is occasionally logged as empty although its recording holds clear speech (#815).
+
+### Thanks
+
+@forming (#1108).
+
+## 2.27.0-ea.5 (Early Access)
+
+A follow-up question now plays the wake sound, and a firmware install sends the release you just saw. Controller only: pair with firmware v2.19.0-ea.4 and emOS emos-v0.11-ea.2, which this controller offers.
+
+### Improved
+
+- **When Home Assistant asks a follow-up question, the Echo plays the wake sound as it opens the mic for your answer,** so you can tell it is waiting. It follows the same "Wake sound" setting and needs firmware that can play it (#1095).
+
+### Fixed
+
+- **A firmware install straight after a controller update could send the previous firmware.** Installs now ask GitHub for the latest release first, and use the controller's cached list only if GitHub cannot answer (#1098).
+- The setup wizard no longer says on-device wake word scoring is off by default. It is on by default; the wizard now says where the setting is (#1101).
+
+### Known issues
+
+- A command spoken straight on from the wake word can lose its first word (#987, #1070).
+- Both 3.5 mm jack channels can be silent on emOS (#999).
+- The emOS update refuses an amonet 1 Echo that boots from slot B (#973).
+- An Echo that restarts and rejoins a playing Sendspin group can fall out of sync until the next track.
+- A fleet setting saved while an Echo has its own value for it changes nothing on that Echo, and the fleet page does not say so.
+- A turn is occasionally logged as empty although its recording holds clear speech (#815).
+
+### Thanks
+
+@LukasScarfe (#1095).
+
+## 2.27.0-ea.4 (Early Access)
+
+Volume steps like stock, and Home Assistant's 1% is just audible. Pair with firmware v2.19.0-ea.4 and emOS emos-v0.11-ea.2, which this controller offers.
+
+### Improved
+
+- **The volume buttons step 1 dB through 36 levels, and the ring shows all of them,** with three brightnesses for each of the 12 LEDs, as stock does. Before, each press was 4 dB. Needs firmware v2.19.0-ea.4; older firmware keeps its old steps.
+- **Home Assistant's 1% is now just audible.** 0% is silent, 1% is the quietest button step and 100% the loudest; before, the bottom 37% was near-silent. A percentage from HA or Sendspin lands on a button step, so the ring matches. **An HA automation that sets a volume, say 30%, will play louder than before.**
+- On the Echo gen 2 (radar), the quietest step is set lower to suit its bigger speaker, and the volume button tone is 6 dB lower, where its woofer made it stand out above the music.
+
+### Fixed
+
+- **The wizard's Build emOS step said no emOS release existed.** The controller read only the 10 newest GitHub releases, and Early Access releases had pushed the latest emOS release off that list. It now reads 100 (#1090). Also in GA 2.26.4.
+
+### Known issues
+
+- A command spoken straight on from the wake word can lose its first word (#987, #1070).
+- Both 3.5 mm jack channels can be silent on emOS (#999).
+- The emOS update refuses an amonet 1 Echo that boots from slot B (#973).
+- An Echo that restarts and rejoins a playing Sendspin group can fall out of sync until the next track.
+- A fleet setting saved while an Echo has its own value for it changes nothing on that Echo, and the fleet page does not say so.
+- A turn is occasionally logged as empty although its recording holds clear speech (#815).
+
+### Thanks
+
+@alexwoolfson and @merlinschumacher (#1090).
+
+## 2.27.0-ea.3 (Early Access)
+
+The Echo gen 2 sounds like stock, Echoes find their way back after a network outage, and emOS gets its DNS from your router. Pair with firmware v2.19.0-ea.3 and emOS emos-v0.11-ea.2, which this controller offers.
+
+### New
+
+- **The Echo gen 2 (radar) has its own voicing.** With firmware v2.19.0-ea.3 its speaker is corrected for its driver and, like stock, gets more bass and presence as the volume goes down. It was tuned against a stock radar at 30, 60 and 90% (#1077).
+
+### Improved
+
+- The controller stops cleanly in about two seconds on `docker stop` or an add-on restart, and closes its database first; before, it was killed after ten (#1073).
+- Support bundles include what the dashboard showed and point out common problems they find.
+- The setup wizard refuses an Echo it does not recognise in the FireOS flow too, so an unsupported model is never patched as a Dot. The Echo Dot 3rd gen is not supported yet.
+- The wizard names the amonet v1 layout under an amonet 2 unlock, and links to the FAQ for it (#1056).
+- `EM_OWW_RUNTIME_DIR` can move the wake word runtime off `/app` (#1042).
+- The "never mind" ring takes your LED scene's colour.
+
+### Fixed
+
+- **A WiFi change to a hidden network never joined it,** and an Echo set up before its network was hidden could not rejoin after a restart. Needs firmware v2.19.0-ea.3 and emOS emos-v0.11-ea.2 (#1068).
+- **A wake word install cut off at connect was not retried,** and one started from the dashboard needed a restart (#1029).
+
+### Known issues
+
+- A command spoken straight on from the wake word can lose its first word (#987, #1070).
+- Both 3.5 mm jack channels can be silent on emOS (#999).
+- The emOS update refuses an amonet 1 Echo that boots from slot B (#973).
+- An Echo that restarts and rejoins a playing Sendspin group can fall out of sync until the next track.
+- A fleet setting saved while an Echo has its own value for it changes nothing on that Echo, and the fleet page does not say so.
+- A turn is occasionally logged as empty although its recording holds clear speech (#815).
+
+### Thanks
+
+@wazootyman (#1077), @Majorhub (#1073), @scragnog (#1042) and @SP3NGL3R (#1056).
+
 ## 2.27.0-ea.2 (Early Access)
 
 The Dot's new sound, the Echo gen 2 (radar), and release downloads work again. Pair with firmware v2.19.0-ea.2, which this controller offers.
@@ -78,6 +362,179 @@ Lighter on a small controller, and the 5 second wake stall is fixed. Pair with f
 ### Thanks
 
 @Dutch365 (#946, #967) and @forming (#720).
+
+## 2.28.0
+
+The Echo Dot 3rd gen joins the setup wizard, barge-in listens on more of the Echo's microphones, and you can sign in through your own identity provider. Pair with firmware v2.20.0 and emOS v0.12, which this controller offers.
+
+### Before you update
+
+**This release changes the database (schema v34), and it cannot be undone.** A backup of your current database, `echomuse.db.pre-v32.bak`, is written beside it first, and each migration now runs in a single transaction, so one that fails leaves the database as it was (#1202). No settings are reset. An older controller refuses the migrated database and does not start, so going back to 2.27 means restoring that backup or a backup of the add-on taken before this update, losing anything recorded since.
+
+**The setup wizard now installs emOS only.** Echoes already set up on FireOS keep working as they are (#1183).
+
+### New
+
+- **Set up an Echo Dot 3rd gen with the setup wizard.** It installs emOS, the only option for this model, and runs through to the Echo registering. With firmware v2.20.0 it has its own voicing, Bluetooth and echo removal against its own speaker (#1160, #1230, #1134, #1139).
+- **Barge-in listens on more than one microphone.** While the Echo is replying it also scores other microphones for the wake word. On a Dot 2nd gen at 3 m over a full-volume reply, barge-ins caught went from 4.25 in 11 to 8.25 in 11. Needs firmware v2.20.0 (#1240, #1241).
+- **Sign in through an OpenID Connect provider** (Authentik, Keycloak and the like), with dashboard roles taken from the provider's groups. Password sign-in stays on unless you turn it off. With it off, a local account cannot get you in if the provider is down: unset `OIDC_PASSWORD_LOGIN` and restart the controller (#868).
+- **Identify an Echo from the dashboard.** Its ring flashes violet for 30 seconds over everything else, mute included. Needs firmware v2.20.0 (#860).
+- **SSH into an Echo running emOS**, switched on per Echo from its settings. Needs emOS v0.12 (#1168).
+- **Home Assistant shows each Echo's CPU temperature and its hottest thermal zone** as diagnostic sensors, disabled by default, on Echoes whose firmware reports them (#1138).
+- **Keep as many wake samples as you choose** (it was a fixed 50 per Echo), **and export an Echo's samples as one zip,** grouped by label (#1174, #962).
+- **Music Assistant can send stereo Opus,** about a third of FLAC's bytes for no more CPU. Needs firmware v2.20.0 (#1159).
+
+### Improved
+
+- **The Echo points its microphones at you sooner.** It locks onto your direction as soon as you start speaking, instead of waiting for the speech gate to open (#1302).
+- **The fleet page names the Echoes that keep their own settings** for each section, and after Save & push to fleet says which Echoes it left unchanged (#1315).
+- **The Dot 3rd gen's volume goes lower.** Every setting below 100% is quieter than before, so you may want to turn it up once; 100% is unchanged (#1284).
+- One frame at the wake threshold now barges in during a reply, as a deliberate wake word often holds the lower barge-in bar for a single frame (#1223).
+- A wake word the Echo acted on during an announcement now takes the turn (#1236), and the leftover echo of an interrupted reply no longer ends the interrupting turn early (#1226).
+- A timer ringing on one Echo now wins the wake word, so "stop" reaches the Echo that is ringing (#862).
+- The wake word Sensitivity hint says which way to move the slider, and that near-misses are listed on Activity (#1306).
+- An armv7 Echo's encrypted link uses ChaCha20: decrypting a reply takes 1.0% of a core instead of 3.4% (#1213).
+- emOS checks `/data` with its own e2fsck on every boot (#1182).
+- With update checks turned off, opening the dashboard no longer contacts GitHub (#1150).
+- Uploading firmware no longer freezes the dashboard while it is processed.
+- An offline Echo's greyed-out Update button says why, wake word names are shown in title case, and the Logs heading reads "Device and controller logs" (#1322).
+- Every file the controller image downloads at build time is checked against a pinned checksum (#1325).
+
+### Fixed
+
+- **Roll back restarted the Echo on its previous version at one click**, right beside Update. It now asks first (#1322).
+- **The Refused link status told you to delete the Echo and approve it again**, which can change its Home Assistant entity IDs. It now says to hold the action button for 7 s and select Approve pairing, and to delete only if no prompt appears (#1322).
+- **A fleet setting saved while an Echo had its own value for it changed nothing on that Echo,** and the fleet page did not say so. It now does (#1315).
+- **An Echo's settings opened before the fleet settings had loaded could save with missing or wrong values** (#1296).
+- **Installing wake word files while a dashboard terminal was open on that Echo** re-sent every file and cut the terminal off. The install now waits until the terminal is closed, and says so (#896).
+- **Barging in over music let the music come back up under the interrupting reply.** It now stays ducked until that reply ends. Needs firmware v2.20.0 (#1243).
+- **On the Echo 2nd gen, the speaker hissed at idle and the lowest volume step was too loud.** Needs firmware v2.20.0 (#1153, #1157).
+- **emOS on a FireOS 6 Echo: a WiFi change to a network that gave it no address could leave it offline.** emOS now puts the previous network back by itself after 3 minutes without one, and tries both DHCP reply modes. Needs emOS v0.12 (#1163, #1235).
+- WiFi Scan and Switch network showed to every user but only work for admins. They now show only to admins, and everyone else sees a note (#1322).
+- The controller no longer asks a private Echo to start its microphone before that Echo has reported how it listens (#1185).
+- A clean restart is no longer reported as an unplanned boot (#1135).
+- Switching the wake word model in the dashboard now updates Home Assistant's wake word select (#1151).
+- A reconnecting Echo's old audio connection is closed instead of left half-open (#751).
+- An Echo's start script stops only its own LED controller rather than every process of that name (#1002).
+
+### Known issues
+
+- The end of the wake word can reach speech-to-text in front of the command, as in "Auto, play…" or "Remnant" (#1173).
+- A command spoken straight on from the wake word can lose its first word (#987, #1070).
+- An Echo that plays the wake word itself, as in a spoken message that contains it, can wake on its own playback and take the turn; its echo cancelling then removes the request, so nothing is answered.
+- With music playing on one Echo, a nearer Echo of a different model can lose the wake word to it.
+- Barge-in on the Dot 3rd gen can take more than one try at a distance.
+- On FireOS 5, the mute button light can go out a few minutes after a reboot while the Echo stays muted.
+- Both 3.5 mm jack channels can be silent on emOS (#999).
+- The emOS update refuses an amonet 1 Echo that boots from slot B (#973).
+- An Echo that restarts and rejoins a playing Sendspin group can fall out of sync until the next track.
+- A Sendspin stream that Music Assistant starts within a moment of the Echo connecting can lose its first two seconds.
+- A turn is occasionally logged as empty although its recording holds clear speech (#815).
+- A speech-to-text engine that detects the end of speech itself (Cloud STT v2, some Wyoming engines) can cut a command off at a pause.
+
+### Checked
+
+Full UAT on six Echoes (FireOS 5; emOS on a Dot with a 32-bit kernel, a 64-bit kernel and a fresh firebreak FireOS 6 unlock through the wizard; Dot 3rd gen; Echo 2nd gen), 2026-12-08: pass, 46 dashboard controls and 18 guided steps (15 pass, 1 pass with findings, 2 not run). Report: docs/uat-results/2.28.0.md.
+
+### Thanks
+
+@kargeor (#1138), @anthony-hull (#868), @midiland (#1174, #962), @mvanhorn and @normakm (#1302), @breakthestatic (#1283, #1284), @Devily0204 (#1300), @danielhernik (#1243), @chrismcneil (#1153, #1157), @Starker3 and @technotiger (#1134), @costajohnt (#1146), @GreatBizarro (#1151) and @DaSonOfPoseidon (#1002).
+
+## 2.27.2
+
+One fix on top of 2.27.1, needed for Home Assistant 2026.12. Pair with firmware v2.19.0 and emOS v0.11, which this controller offers. No database changes.
+
+### Fixed
+
+- **On Home Assistant 2026.12, every voice command ended with "No text recognized".** Home Assistant now applies a microphone volume setting that voice satellites send. EchoMuse didn't send one, so Home Assistant used zero and silenced the audio. EchoMuse now asks for the audio unchanged. Home Assistant 2026.11 is unaffected.
+
+## 2.27.1
+
+One fix on top of 2.27.0. Pair with firmware v2.19.0 and emOS v0.11, which this controller offers. No database changes.
+
+### Fixed
+
+- **The setup wizard stopped at Connect Device with "Cannot read properties of undefined (reading 'iterateKeys')".** It never gave the ADB library a place to keep the browser's key, which only mattered once an Echo asked for one, and Echoes unlocked with a current firebreak do. The wizard now keeps a key in the browser. Rooted FireOS accepts only the key of the computer that unlocked it, so if the wizard says the Echo did not accept the browser's key, start the Echo in TWRP (`firebreak twrp`) and connect again (#1206, #1208). Thanks @JamShady and @davlaw.
+
+## 2.27.0
+
+The Dot's own voicing, the Echo 2nd gen, volume steps like stock, and half the memory on a small controller. Pair with firmware v2.19.0 and emOS v0.11, which this controller offers.
+
+### Before you update
+
+**This release changes the database (schema v32), and it cannot be undone.** A backup is written beside it first. The first start resets the old Speech and Music EQ presets to Flat and turns Speech boost off, on every Echo and in fleet settings; a custom EQ curve is kept. An older controller refuses the migrated database and does not start, so going back to 2.26 means restoring that backup or a backup of the add-on taken before this update.
+
+**An HA automation that sets a volume, say 30%, will play louder than before** (see the volume change below).
+
+### New
+
+- **The Dot plays with its own voicing.** With firmware v2.19.0 the Echo Dot's speaker is corrected for its driver and compressed in three bands as stock is. Flat, Warm and Clear in the EQ are now relative to it, and Speaker protection is no longer shown for these Echoes, since the voicing needs it on. Speech boost is gone: a filter on voice replies does that job (#229).
+- **The Echo 2nd gen (radar).** The setup wizard puts emOS on it (emOS only: the FireOS route refuses radar), it has its own voicing, tuned against a stock radar at 30, 60 and 90%, and Home Assistant shows each Echo's own model instead of calling every one a Dot (#687, #1077).
+- **Volume steps like stock.** The buttons step 1 dB through 36 levels, and the ring shows all of them, with three brightnesses for each of the 12 LEDs. Home Assistant's 1% is now just audible: 0% is silent, 1% is the quietest button step and 100% the loudest, where before the bottom 37% was near-silent. A percentage from HA or Sendspin lands on a button step, so the ring matches. On the radar the quietest step is lower and the button tone 6 dB quieter, to suit its bigger speaker. Needs firmware v2.19.0; older firmware keeps its old steps.
+- **Half the memory when every Echo listens for itself.** The wake word and audio filter libraries load only when a feature needs them: 185 MB to 88 MB on our controller with three Echoes listening privately (#952).
+- **Wake word scoring takes less CPU,** with identical scores: on the Echo, a streaming version of openWakeWord's embedding model works from only the new audio (#893, #894); on the controller, about 39% less per streaming Echo (#176, #1108).
+
+### Improved
+
+- When Home Assistant asks a follow-up question, the Echo plays the wake sound as it opens the mic for your answer. It follows the "Wake sound" setting (#1095).
+- "Never mind" ends on a brief ring in your LED scene's colour, not the error sound (#688).
+- The controller stops cleanly in about two seconds on `docker stop` or an add-on restart, and closes its database first; before, it was killed after ten (#1073).
+- The device ports, 8767 and 8770, are add-on options, for a host where something else already holds them (#720).
+- The dashboard can be used from the keyboard, its text fields match the rest of the page, and its sizes and spacing come from one scale (#947, #949, #950, #951, #955).
+- The setup wizard refuses an Echo it does not recognise in the FireOS flow too, so an unsupported model is never patched as a Dot, and names the amonet v1 layout under an amonet 2 unlock (#1056). The Echo Dot 3rd gen is not supported yet.
+- Support bundles include what the dashboard showed and point out common problems they find.
+- `EM_OWW_RUNTIME_DIR` can move the wake word runtime off `/app` (#1042).
+- The EQ curve lines each band's point up with its fader.
+- The controller's code is split into modules, with tests that hold each control message to the published device interface. Nothing should look different; please report anything that does (#907–#944).
+- Release images are checked on a Raspberry Pi 3/4's CPU as well as on older x86 CPUs (#994, #996). Python 3.12 base image refreshed and aiohttp 3.14.5 (#1088, #989).
+
+### Fixed
+
+- **A wake detected by the controller could be scored about 5 seconds late,** after one stall filled its audio queue. The start of the command was cut off, and a farther Echo could take the turn (#946).
+- **A WiFi change to a hidden network never joined it,** and an Echo set up before its network was hidden could not rejoin after a restart. Needs firmware v2.19.0 and emOS v0.11 (#1068).
+- **A firmware install straight after a controller update could send the previous firmware** (#1098).
+- **Talking over a reply let up to 250 ms more of it into your command,** so "never mind" could reach Home Assistant with the reply's last words in front of it (#688).
+- **A wake word install cut off at connect was not retried,** and one started from the dashboard needed a restart (#1029).
+- A Bluetooth proxy started twice at controller start dropped that Echo's connection (#904).
+- Light-level changes in the first 30 seconds after an Echo connected never reached Home Assistant (#911).
+- The dashboard read the database on the controller's main loop, which delayed speaker audio and LED frames while a tab was open (#912).
+- An Echo that never came back from an update was reported as "auto-rolled back"; it now says it did not reconnect (#919).
+- The setup wizard said on-device wake word scoring is off by default. It is on (#1101).
+
+### Known issues
+
+- On the Echo Dot, a voice reply can crackle at 90% volume and above.
+- With music playing on one Echo, a nearer Echo of a different model can lose the wake word to it.
+- A command spoken straight on from the wake word can lose its first word (#987, #1070).
+- Both 3.5 mm jack channels can be silent on emOS (#999).
+- The emOS update refuses an amonet 1 Echo that boots from slot B (#973).
+- An Echo that restarts and rejoins a playing Sendspin group can fall out of sync until the next track.
+- A fleet setting saved while an Echo has its own value for it changes nothing on that Echo, and the fleet page does not say so.
+- A turn is occasionally logged as empty although its recording holds clear speech (#815).
+
+### Checked
+
+Full UAT on four Echoes (FireOS 5, emOS 32-bit, emOS 64-bit, Echo 2nd gen), 2026-11-08: pass, 45 dashboard controls and 16 guided steps. Report: docs/uat-results/2.27.0.md.
+
+### Thanks
+
+@vithurshanselvarajah, @jcsnider, @sascha-hemi and @colin715 (#687), @wazootyman (#1077), @jmealo (#688), @LukasScarfe (#1095), @forming (#720, #1108), @Dutch365 (#946, #967), @Majorhub (#1073), @scragnog (#1042) and @SP3NGL3R (#1056).
+
+## 2.26.4
+
+One fix on top of 2.26.3. Pair with firmware v2.18.1, which this controller offers. No database changes.
+
+### Fixed
+
+- **The wizard's Build emOS step said no emOS release existed.** The controller read only the 10 newest GitHub releases, and newer Early Access releases had pushed the latest emOS release off that list. It now reads 100 (#1090). Thanks @alexwoolfson and @merlinschumacher.
+
+## 2.26.3
+
+One fix on top of 2.26.2, released from 2.26.2's own code. Pair with firmware v2.18.1, which this controller offers. No database changes.
+
+### Fixed
+
+- **The wizard's emOS step failed with HTTP 413 behind a reverse proxy.** The boot image went to the controller in one 9 MB request, which nginx and similar proxies refuse by default. It now goes in 512 KB pieces, so the proxy's upload limit no longer matters (#1010, #800). Thanks @Maximo1970 (#769), @itm1960 and @jfiger (#1001).
 
 ## 2.26.2
 

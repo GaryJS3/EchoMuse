@@ -155,6 +155,17 @@ def test_pruning_keeps_the_most_recent(cache):
     assert left == ["server-v3.0.0", "server-v4.0.0"]
 
 
+def test_an_mtime_tie_keeps_the_newer_release(cache):
+    """Writes inside one timestamp tick share an mtime; directory order must
+    not decide which survives (flaked in CI, #1178)."""
+    for v in ("v1.0.10", "v1.0.2", "v1.0.9"):
+        em_firmware.write(v, b"x" * 64)
+        os.utime(cache / f"server-{v}", (1000, 1000))
+    em_firmware.prune(keep=1)
+    left = [p.name for p in cache.glob("server-v*") if p.suffix != ".md5"]
+    assert left == ["server-v1.0.10"]
+
+
 def test_a_read_counts_as_use(cache):
     """
     mtime is the recency signal, and the read path touches it — so the release
@@ -227,3 +238,32 @@ def test_a_download_follows_a_redirect_with_a_long_header(cache):
 
     assert asyncio.run(run()) == b"server-binary"
     assert em_firmware.read("v9.9.9") == b"server-binary"
+
+
+def test_a_signature_is_kept_beside_its_binary_and_pruned_with_it(cache):
+    em_firmware.write("v1.0.0", b"one", sig=b"sig-one\n")
+    assert em_firmware.read_sig("v1.0.0") == b"sig-one\n"
+    em_firmware.write_sig("v1.0.0", b"sig-two\n")
+    assert em_firmware.read_sig("v1.0.0") == b"sig-two\n"
+    for i, v in enumerate(("v1.0.1", "v1.0.2"), start=1):
+        em_firmware.write(v, v.encode())
+        os.utime(cache / f"server-{v}", (1000 + i, 1000 + i))
+    os.utime(cache / "server-v1.0.0", (1000, 1000))
+    em_firmware.prune(keep=1)
+    assert em_firmware.read_sig("v1.0.0") is None
+
+
+def test_a_signature_needs_a_cached_binary_and_a_usable_tag(cache):
+    em_firmware.write_sig("v9.0.0", b"orphan")          # nothing cached: ignored
+    assert em_firmware.read_sig("v9.0.0") is None
+    assert em_firmware.read_sig("../etc") is None
+    em_firmware.write_sig("../etc", b"x")                # unusable tag: ignored
+
+
+def test_an_unwritable_signature_is_not_an_error(cache, monkeypatch):
+    em_firmware.write("v1.0.0", b"one")
+    def boom(self, data):
+        raise OSError("read-only")
+    monkeypatch.setattr(type(em_firmware.cache_path("v1.0.0")), "write_bytes", boom)
+    em_firmware.write_sig("v1.0.0", b"sig")
+    assert em_firmware.read_sig("v1.0.0") is None

@@ -219,7 +219,7 @@ are **append-only and in ascending date order** — new work goes at the end.
   **The conf must be written while WiFi is down.** With the bounce actually working, the switch *still* failed — the supplicant rejoined the old network every time. On `svc wifi disable`, WifiStateMachine saves its in-memory network list back over `wpa_supplicant.conf`, clobbering anything written beforehand. The provisioning wizard's write-then-bounce order got away with it because a factory device has no framework-known networks to save; a provisioned device faithfully restores its current one. New order everywhere (change, revert, startup recovery): disable (verified) → write conf → enable. `associateTimeout` also raised 20s → 45s — only first-joins pay it; reverts re-associate to a known network well inside 20s.
   **Result delivery is now at-least-once.** The first genuinely-successful switch reported "timed out" to the dashboard: the switch kept the same IP, so the control WebSocket's TCP connection survived as half-open — `IsConnected()` said true, the single `wifi_result` send vanished into the dead socket, and the old take-and-send semantics meant the queued result was already consumed. The device now keeps the result pending and re-sends it (on reconnect + a 10s ticker) until the controller acks with `wifi_commit`, which the controller now sends for **every** wifi_result — for failures the marker/backup are already gone, so the ack is a harmless no-op; duplicate results are recorded/logged once.
   **start_server.sh fleet drift closed (same day, follow-up).** The startup script is installed at provisioning and had no update path afterwards — audit found Lounge a revision behind Office (missing the amp_off/idle-hiss fix; canonical md5 531dc3f2, Lounge d26fce30). Two fixes: Lounge got a one-off push (heredoc transfer, md5-verified, rename into place — takes effect on next reboot since the running shell holds the old inode), and every firmware OTA now syncs the device's script against the canonical `controller/device_payloads/` copy (`_sync_start_script`: md5 compare → skip when current; push + verify + rename when stale; best-effort, never blocks the firmware update). The binary-transfer helper was generalised to `_stream_file_to_device` for this — future payloads (BLE proxy etc.) ride the same path.
-  All three safety paths validated on the Lounge device: rollback (garbage SSID — dropped, reverted, reported in 65s), startup recovery (marker found at boot → previous network restored + reported), and the happy path (Neptune-Secure → Neptune-Media in 30s, committed, no artifacts left). The WiFi tab's scan also works live (note: hidden SSIDs render as `\x00…` — cosmetic, unfiltered for now).
+  All three safety paths validated on the Lounge device: rollback (garbage SSID — dropped, reverted, reported in 65s), startup recovery (marker found at boot → previous network restored + reported), and the happy path (Harbour-Secure → Harbour-Media in 30s, committed, no artifacts left). The WiFi tab's scan also works live (note: hidden SSIDs render as `\x00…` — cosmetic, unfiltered for now).
 
 - 2026-07-11 (later session, untagged after v2.7.9): three quality-of-life fixes.
   **Barge-in now works during the thinking phase.** The watcher previously spawned only when TTS playback began, so a wake word spoken while the assistant was still thinking was buffered and then discarded — barge-in "only kicked in during the response" (user report). The watcher now starts at STT_VAD_END (thinking onset) and spans thinking → playback with a phase-dependent threshold: during playback it uses `bargeInThreshold` (speech-over-TTS scores are depressed ~25dB by the echo), during thinking — where nothing is playing and a 0.05 threshold would fire on random speech — it uses the device's normal wake threshold. Detection during thinking cancels the in-flight HA pipeline (`cancel_voice_turn`, same mechanism as mute/dot-button) instead of flushing a speaker that isn't playing; the turn loop's existing barge re-entry handles the rest. Watcher lifecycle moved to the turn loop's `finally` so every exit path stops it.
@@ -2907,7 +2907,7 @@ warning before their own output; and `console` has a `req`, so an unexecutable
 shell logs `svc console absent` once instead of respawning for ever — the failure
 mode that hid the FireOS 6 system-as-root layout for a day.
 
-**Still open from today**: `ntpd` runs and queries `10.10.1.1` — the router, from
+**Still open from today**: `ntpd` runs and queries `192.0.2.1` — the router, from
 DHCP — which does not serve NTP, so it backs off for ever and the clock stays at
 2010 until the controller's `ack` supplies it. Real, not a regression, and
 choosing an NTP source is a decision with a phone-home flavour rather than a bug
@@ -3760,8 +3760,8 @@ shell plane, not on the config push, so every v2.16.0 device takes it with no
 firmware change. Ordered list, mDNS fallback always on and not exposed (Wil),
 so a typo costs a slower reconnect and never a stranded Echo. On 15LE: the list
 written and md5-verified on save; the server restarted, and it dialled
-`Static endpoint 1/2 … 10.10.1.81:8767` and registered first time over wss;
-with a dead address (10.10.1.249) it timed out twice (10s each, 5s apart),
+`Static endpoint 1/2 … 192.0.2.81:8767` and registered first time over wss;
+with a dead address (192.0.2.249) it timed out twice (10s each, 5s apart),
 took its one mDNS attempt and registered 31s after the first dial — the 30–40s
 the firmware's constants predicted; cleared, the file was confirmed gone over
 serial.
@@ -5467,3 +5467,121 @@ four compressor bands at 70/200/3250 Hz, which map one to one onto the
 chain's bass guard and three upper bands. The stock-sound voicing moved into
 board data on a local branch so radar keeps the plain chain until its own is
 heard; a candidate fitted to these numbers is built and not yet played.
+
+## 2026-10-24 — a 9KB header, the Dot's own voicing in Early Access, and an approval that cut off its own install
+
+**Every download from a GitHub release failed on GA, and the dashboard still
+offered the update.** github.com now answers a release-asset download with a
+302 whose Content-Security-Policy header is 9,243 bytes; aiohttp refuses a
+header field over 8,190 by default. So every firmware OTA, wizard firmware
+step and emOS update died with "Got more than 8190 bytes" before the redirect
+was followed, while api.github.com's short headers kept release polling
+working. The change was GitHub's, some time between about 10-16 and 10-23.
+It went out as 2.26.2 from `release/2.26.2` (the first GA hotfix branch,
+2.26.1 plus the fix, bench-checked on the UAT rig), and the same fix is on
+main (#1021, #1022).
+
+**Early Access 2.27.0-ea.2 / v2.19.0-ea.2 is out, on 683cd60.** It carries
+the Dot's own voicing (#1026, part of #229, which stays open for field
+feedback), the second-sourced tsl2584tsv light sensor read over IIO (#1008,
+#90), the 7 s pairing hold (#1012, #841), and radar. Schema v32 resets the
+old Speech and Music presets and cannot be undone by an older controller,
+and the notes say so. Before the tags, voice turns on all four bench Echoes
+and a 7 s hold on VVV, which reached HA as a long press.
+
+**Radar panicked on every connect under the stock-sound build** (#1028).
+`DefaultParams` asks for the stock profile on every board and the output
+chain clears it only on its own copy, so `refreshStock` switched the stock
+volume law on for a board with no voicing and dereferenced nil. 035T restarted
+four times before it was found. The law now needs a voicing.
+
+**An approval cut off the install it started** (#1029). Approving a device
+bounces its link about 3 s after connect to hand over credentials, which
+landed in the middle of 035T's first wake word push: `Hey_Verona.onnx` arrived
+truncated ("md5 mismatch"), and the reconcile's 15-minute stamp, taken before
+the work, turned away the redial and every reconnect after it. The dashboard's
+**Install assets** then installed the file and told the user to restart the
+Echo, since nothing sent the config the scorer is built from; restarting the
+firmware over the console was what got it listening. A run that does not
+finish now gives the stamp back (an immediate rerun if the device has already
+redialled, otherwise a retry on the next connect after 60 s), and an install
+is followed by the config.
+
+**Radar's candidate voicing, modelled against stock** (07MU restored to stock
+FireOS 6, its chain read off the unit, the real Go chain rendered offline):
+at matched loudness the tone is within ±2 dB of stock from 125 Hz to 2 kHz,
+5–7 dB under it at 3.15 kHz, and about 4.5 dB quieter at 100%; a 10/12/14 dB
+ceiling narrows that to −3.6/−2.9/−2.2 dB. Not shipped: radar keeps the plain
+chain until it is measured in a second placement.
+
+Also: the "never mind" ring takes the scene's colour instead of a fixed green
+(#1030). For #1013, hostap 2.10 skips the deauth at deinit when WoWLAN is
+configured (`wpa_supplicant.c`), and the FireOS conf sets
+`wowlan_triggers=disconnect` where emOS's sets none. The controller build now
+also runs on `controller-ea/**` changes (#1027): 2.27.0-ea.2's release-prep
+commit had no image.
+
+## 2026-10-25 — the Dot 3 on emOS, and hearing its own wake word
+
+**The Dot 3 (donut, 41C8) boots emOS, and the reason it would not was two
+things in its bootloader** (#1034-#1036, from disassembly of its LK the night
+of 10-24). LK copies the boot header's cmdline into a 200-byte buffer, and
+stock's is already 199 bytes, so every appended parameter, `emos.system=`
+included, was silently dropped. And LK hands the kernel a ramdisk only in
+recovery mode, though it copies one to the header's address every boot. So the
+donut's image carries a short cmdline of its own: stock's `bootopt=` (kaeru
+reads it to pick the 64-bit kernel), `emos.system=`, and `initrd=` pointing at
+that copy for arm64's early initrd. The packer builds it, and its own output
+booted. The boot ring was wrong too: init drove biscuit's sysfs path for the
+ring, so on the donut the kernel's spinner ran for the whole boot. It now finds the `is31fl3236` by name, and
+reads the spinner's colours off the ring (the donut's are darker blues) so
+the handover waits for the head to reach the bottom on every board.
+
+**emOS had been destroying the cache filesystem on every boot.** Its trail was
+written raw from byte 1024 of cache, which is ext4's superblock. Biscuit's
+cache recovers from a backup group; the donut's 32 MB cache has none and would
+not mount again. The raw trail now stays in the first 1 KB, the padding ext4
+never touches, and the whole trail is a fixed 3 KB file on `/data`, written
+one block per line with no journal commit (Wil: minimise eMMC wear).
+
+**A warm reboot out of emOS hung the donut's next boot before init, and it was
+the ring.** Every hang followed a boot whose init still used biscuit's ring
+path, so the kernel's spinner was animating over i2c when the reset hit; none
+has followed since. Ruled out first: uptime, the read-only remount, WiFi down,
+kernel threads (all ignore signals), and the packer's GNU gzip kernel, which
+had looked guilty because its first test followed such a boot.
+
+**The donut reads its microphones and hears its own wake word** (#1037,
+#1038, #1040). The capture layout became board data, proven unchanged on
+biscuit by replaying a VVV capture through both: byte-identical. The donut's
+is 4 channels of S32 with one microphone beside each button and none in the
+centre (a tap on each hole), and its playback loopback must be running before
+the microphones open, or the amplifier loses its clock until reboot. On 41C8
+under FireOS: "Hey Jarvis" scored 0.99, 0.73 and 0.53 on its own microphone,
+mute held, and capture ran 60.2 s of audio in 60.0 s. The wake models would
+not install at first: the controller's transfer looked only for busybox or
+Python to decode with, and the donut's FireOS has neither, though its own
+`base64` works (#1039). The loopback carries exactly the samples played, so it
+is the hardware echo reference still to be wired in.
+
+**The donut's stock sound, read off 41C8 and measured once.** Stock lifts the
+bass about 20 dB at 80-160 Hz up to 60% volume and eases it to 9 dB at 100%,
+cuts 7 dB at 2.5 kHz, and lifts the treble 16-19 dB above 8 kHz; its
+compressor runs at 70/500/7500 Hz with +5 dB in. A 19-second sweep at
+-15 dBFS through its own four microphones agrees with stock's EQ below 2 kHz;
+above it the microphones, on top of the unit, disagree with each other by
+5-9 dB. A candidate voicing fitted to stock's 70% curve (0.43 dB RMS) matches
+stock's loudness at 100% in the model and is within 3 dB on tone; it waits on
+a listen.
+
+**Open:** the first FireOS boot after emOS on 41C8 had no WiFi, with a stale
+root-owned control socket left by emOS's supplicant in
+`/data/misc/wifi/sockets/`. Removing it alone did not bring WiFi back; the
+reboot after it did, so the socket and the WiFi chip's state after a warm
+reboot are both still in the frame.
+
+---
+
+**Archived 2026-11-03.** No entries after 2026-10-25. Findings since then
+are in `docs/history/` as dated bullets under the heading they belong to; the
+why of each change is in its commit.

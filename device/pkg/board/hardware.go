@@ -3,6 +3,7 @@ package board
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 )
 
@@ -24,6 +25,11 @@ type Hardware struct {
 	Keys []Input
 	// LEDRing is the ring driver's i2c client, by its sysfs `name`.
 	LEDRing I2C
+	// RingLED0 is where the ring's LED 0 sits, in degrees clockwise from
+	// 12 o'clock in the same frame as the microphones' angles; the other
+	// eleven follow clockwise 30 degrees apart. It points the ring at a
+	// talker.
+	RingLED0 float64
 	// MuteLEDGPIO is the sysfs GPIO number of the LED under the mute button,
 	// "" when the board has none we may drive. The same number is a
 	// different SoC pin on a board with another gpiochip base, so this is
@@ -58,9 +64,18 @@ type Hardware struct {
 	LightSensors []LightSensor
 	// HCI is the Bluetooth controller's raw HCI character device, "" when
 	// the board has none the firmware can drive. A node of the same name
-	// can exist on a board whose radio is not behind it, so this is stated
-	// per board and never assumed.
+	// can exist on a board whose driver behaves differently behind it, so
+	// this is stated per board and never assumed.
 	HCI string
+	// HCIPollRead says HCI's driver returns 0 bytes from read() when no
+	// packet is queued, blocking mode included, so the node is waited on
+	// with poll(2) and a zero-byte read means "nothing yet". os.File
+	// reports that read as EOF, which ended every session on the Dot 3 at
+	// its first command. False for a driver that blocks in read(): there a
+	// missing poll handler would call the node always readable, leave Read
+	// blocked in read() holding its lock, and hold Close until the next HCI
+	// event, which after the scan is disabled may never come.
+	HCIPollRead bool
 	// Speaker is what the playback path needs beyond the codec routes, amp
 	// switch and jack table every board shares.
 	Speaker Speaker
@@ -202,6 +217,30 @@ type MicArray struct {
 	// EchoRef is a channel carrying the device's own playback in the same
 	// frame as the microphones, -1 when there is none.
 	EchoRef int
+	// EchoRefSide is which of the playback's two channels EchoRef loops
+	// back: 0 left (the zero value), 1 right. The AEC's de-aliasing matches
+	// the reference against that channel of the output, which only matters
+	// once the two differ (stereo over the jack, #273).
+	EchoRefSide int
+	// AECHeadroomDb is how far under micGainDb the microphones are extracted
+	// while the canceller is armed, given back after it, so the echo of loud
+	// playback does not clip the S16 extraction (clipping is distortion no
+	// canceller removes). 0 is the default 6dB.
+	AECHeadroomDb float64
+	// AECFrame is the echo canceller's frame in samples at 16kHz; it must
+	// divide the 1280-sample wake chunk (160, 320, 640 or 1280). 0 is the
+	// default 1280: with the 80ms hardware tail the filter is then one block,
+	// speex's cheapest shape, which loses nothing on a Dot 2 (98.6% of its
+	// echo arrives within 16ms). A board whose echo needs a finer split sets
+	// a smaller one, measured on that board.
+	AECFrame int
+	// ReplyTaps is how many other microphones are scored for the wake word
+	// while a reply plays, beside the one the wake stream scores. The talker
+	// may be on any side, and one microphone facing away caught 4-6 of 9-11
+	// barge-ins at 3 m where the best of the rest caught nearly all (41C8 and
+	// 15LE, 2026-11-20). Each costs a wake scorer (~20% of a core) during
+	// replies only. 0: the wake stream alone.
+	ReplyTaps int
 }
 
 // Mic is a microphone's channel and its angle.
@@ -231,6 +270,14 @@ var biscuitMics = MicArray{
 	},
 	Centre:  6,
 	EchoRef: 8,
+	// Three evenly spaced edge mics beside the centre's wake stream: at 3 m
+	// over full-volume replies ch6 caught 4.25 of 11 barge-ins and ch0/2/4
+	// 8.25 (15LE, 2026-11-20). Radar shares the array.
+	ReplyTaps: 3,
+
+	// ch8 is the RIGHT of the stereo loopback, ch7 the left: L=440Hz
+	// arrived on ch7 and R=1200Hz on ch8 (SETUP.md, 2026-08-29).
+	EchoRefSide: 1,
 }
 
 // BiscuitMics is biscuit's array, for tools that read biscuit's captures.
@@ -245,19 +292,34 @@ var tlvMicMutes = []string{
 	"ADC_D Left Mute", "ADC_D Right Mute",
 }
 
-// donutMics: one microphone per corner of the top and none in the centre,
-// ch1, ch2, ch3, ch0 clockwise from the action button (tap test on 41C8,
-// 2026-10-24). The angles assume the button is at 12 o'clock midway between
-// two corners, as biscuit's 0 degrees is; confirmed against the ring is owed.
-// No loopback in the frame: the Dot 3's is its own PCM (Loopback).
+// donutMics: one microphone beside each of the four buttons and none in the
+// centre. With the volume-up button at 12 o'clock: ch0 by volume up, ch1 by
+// the action button at 3, ch2 by volume down at 6, ch3 by mute at 9 (taps on
+// each hole of 41C8, 2026-10-25; each landed on one channel 10-25dB above the
+// rest). No loopback in the frame: the Dot 3's is its own PCM (Loopback).
 var donutMics = MicArray{
 	Channels: 4,
 	Format:   S32LE,
 	Perimeter: []Mic{
-		{Ch: 1, Angle: 45}, {Ch: 2, Angle: 135}, {Ch: 3, Angle: 225}, {Ch: 0, Angle: 315},
+		{Ch: 1, Angle: 90}, {Ch: 2, Angle: 180}, {Ch: 3, Angle: 270}, {Ch: 0, Angle: 0},
 	},
 	Centre:  -1,
 	EchoRef: -1,
+	// The speaker sits under these mics: during a reply 41C8's raw capture
+	// peaked at -10dBFS, so at the default 6dB of headroom 1-2.5% of samples
+	// clipped and the canceller left the echo only 7.5dB down; at 12dB none
+	// clipped, it reached 14.5-19dB, and replayed barge-ins went from 1 to 8
+	// over the same two replies (2026-11-19).
+	AECHeadroomDb: 12,
+	// Speex at one 80ms block left 41C8's echo 14-15dB down; at 10ms frames
+	// (eight blocks) 19.4-21dB, and replayed live barge misses at 3 m went
+	// from 0 of 4 to 3 of 4 with every hit kept (20ms 18.6dB, 40ms 17.2dB).
+	// Live in the lounge: 11 of 12 barge-ins against 4 of 8 at 1280, for
+	// +6% of one core during a reply (2026-11-21).
+	AECFrame: 160,
+	// Every other microphone: with four, plain mics caught as many
+	// barge-ins as fixed beams (6.75 of 10 against 5.25-7.25, 2026-11-20).
+	ReplyTaps: 3,
 }
 
 // biscuitHardware: names read off VVV (FireOS 5.5.5.4) on 2026-10-04, numbers
@@ -268,6 +330,7 @@ var biscuitHardware = &Hardware{
 		{Name: "keys", Fallback: "/dev/input/event2"},    // volume
 	},
 	LEDRing:     I2C{Driver: "is31fl3236", Fallback: "/sys/devices/soc/11007000.i2c/i2c-0/0-003f"},
+	RingLED0:    240,
 	MuteLEDGPIO: "444",
 	Capture:     PCM{Name: "TLV320AIC3101 Capture", Fallback: &PCMAddr{0, 24}},
 	Playback:    PCM{Name: "TLV320AIC3204 Playback", Fallback: &PCMAddr{0, 23}},
@@ -300,6 +363,7 @@ var biscuitHardware = &Hardware{
 var radarHardware = &Hardware{
 	Keys:       []Input{{Name: "mtk-kpd"}, {Name: "keys"}},
 	LEDRing:    I2C{Driver: "is31fl3236"},
+	RingLED0:   240,
 	Capture:    PCM{Name: "TLV320AIC3101 Capture"},
 	Playback:   PCM{Name: "TLV320AIC3204 Playback"},
 	Mics:       biscuitMics,
@@ -328,6 +392,7 @@ var radarHardware = &Hardware{
 		// Radar's own MBCL.cfg band 1: 0-70Hz, 20:1 from -25dB. Biscuit's
 		// band removed the woofer's bass at any normal level.
 		BassGuard: BassBand{CrossoverHz: 70, ThresholdDb: -25},
+		Voicing:   radarVoicing,
 	},
 }
 
@@ -339,6 +404,9 @@ var donutHardware = &Hardware{
 	// driver delivers the mute button.
 	Keys:    []Input{{Name: "gpio-keys"}, {Name: "gpio-privacy"}},
 	LEDRing: I2C{Driver: "is31fl3236"},
+	// LED 0 is the first clockwise past 6 o'clock: the LEDs straddle each
+	// hour rather than sitting on it (lit one by one on 41C8, 2026-10-25).
+	RingLED0: 195,
 	// The mute LED is the privacy driver's (gpio 494), lit without us, and
 	// gpio444 here is SoC pin 57 in its audio function: exporting it kills
 	// the amplifier until reboot (@shortgame11's port). So none is stated.
@@ -360,8 +428,11 @@ var donutHardware = &Hardware{
 	// The i2c bus also lists an opt3001 at 0-0044 with no driver bound.
 	// Never calibrated_lux, as on biscuit's tsl2584.
 	LightSensors: []LightSensor{{Driver: "tsl2572", Attr: "in_illuminance0_input", Bus: BusIIO}},
-	// /dev/stpbt exists, but the radio behind it reads differently from
-	// biscuit's (@technotiger on #527), so the proxy is off until measured.
+	// MediaTek's combo-chip node as on biscuit, but its driver (btmtk_fops
+	// in the kernel log) returns 0 bytes from read() when nothing is queued
+	// (@technotiger on #527), so it is read through poll (@Starker3, #1044).
+	HCI:         "/dev/stpbt",
+	HCIPollRead: true,
 	Speaker: Speaker{
 		Volume: donutVolume,
 		Jack:   donutJack,
@@ -371,8 +442,11 @@ var donutHardware = &Hardware{
 			{"LINEOUT Mux", []string{"VOICE_AMP"}},
 			{"HPOUT Mux", []string{"OPEN"}},
 		},
-		// Biscuit's band until the Dot 3's driver is measured.
-		BassGuard: BassBand{CrossoverHz: 115, ThresholdDb: -50},
+		// A backstop under the voicing's 70Hz high-pass, from where 41C8's
+		// 3rd harmonic at 63Hz starts to climb (donutVoicing). Not stock's
+		// -50dB: always working, it pumped.
+		BassGuard: BassBand{CrossoverHz: 70, ThresholdDb: -24},
+		Voicing:   donutVoicing,
 	},
 }
 
@@ -388,6 +462,8 @@ type Layout struct {
 	// order; a device not found is left out and reported.
 	Keys    []string
 	LEDRing string // sysfs directory, "" when not found
+	// RingLED0 is the board's; see Hardware.
+	RingLED0 float64
 	// MuteLEDGPIO is "" when the board has no mute LED GPIO to drive.
 	MuteLEDGPIO string
 	Capture     *PCMAddr // nil when not found
@@ -401,9 +477,10 @@ type Layout struct {
 	// LightSensors and HCI are the board's own statements, not resolved here:
 	// the sensor is looked for by internal/bindings/als, which retries, and
 	// the HCI device is opened by internal/bluetooth only when the proxy is
-	// switched on.
+	// switched on, read the way HCIPollRead says.
 	LightSensors []LightSensor
 	HCI          string
+	HCIPollRead  bool
 	// Routes, InputGains and Speaker are the board's statements too, written
 	// by the codec and the speaker.
 	Routes, InputGains []Ctl
@@ -423,7 +500,8 @@ func Resolve(root string, b *Board) *Layout {
 	if b != nil && b.Hardware != nil {
 		hw = b.Hardware
 	}
-	l := &Layout{Board: b, MuteLEDGPIO: hw.MuteLEDGPIO, LightSensors: hw.LightSensors, HCI: hw.HCI,
+	l := &Layout{Board: b, MuteLEDGPIO: hw.MuteLEDGPIO, LightSensors: hw.LightSensors,
+		HCI: hw.HCI, HCIPollRead: hw.HCIPollRead,
 		Routes: hw.Routes, InputGains: hw.InputGains, Speaker: hw.Speaker}
 	note := func(part, want, got string, err error) {
 		var line string
@@ -470,6 +548,7 @@ func Resolve(root string, b *Board) *Layout {
 	}
 	note("led ring", hw.LEDRing.Driver, dir, err)
 	l.LEDRing = dir
+	l.RingLED0 = hw.RingLED0
 	l.Capture = pcm("capture", hw.Capture, true)
 	l.Mics = hw.Mics
 	l.MicMutes = hw.MicMutes
@@ -512,4 +591,26 @@ func Current() *Board {
 func CurrentLayout() *Layout {
 	resolveCurrent()
 	return currentLayout
+}
+
+// MicADCs are the codec ADCs ("A", "B", ...) behind the microphones, read
+// off the board's mutes ("ADC_A Left Mute"), so a gain is written only to
+// ADCs that are fitted: the donut's ADC_C/D refuse it, and the failures read
+// like a fault. None stated means the TLV boards' four.
+func (l *Layout) MicADCs() []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, m := range l.MicMutes {
+		if !strings.HasPrefix(m, "ADC_") || len(m) < 6 || m[5] != ' ' {
+			continue
+		}
+		if x := m[4:5]; !seen[x] {
+			seen[x] = true
+			out = append(out, x)
+		}
+	}
+	if len(out) == 0 {
+		return []string{"A", "B", "C", "D"}
+	}
+	return out
 }

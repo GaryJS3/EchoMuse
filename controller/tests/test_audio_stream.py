@@ -9,7 +9,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
-import em_audio_stream as audio
+import em_tts_audio as audio
 
 
 def wav_bytes(rate, pcm):
@@ -40,7 +40,7 @@ def test_wire_wav_passes_through_without_decoder(monkeypatch):
         app = web.Application()
         app.router.add_get("/audio", serve)
         async with TestServer(app) as server:
-            async with contextlib.aclosing(audio._stream_tts_audio(str(server.make_url("/audio")))) as chunks:
+            async with contextlib.aclosing(audio.stream(str(server.make_url("/audio")))) as chunks:
                 result = b"".join([chunk async for chunk in chunks])
         assert result == pcm
     asyncio.run(main())
@@ -55,7 +55,7 @@ def test_non_wire_wav_uses_existing_ffmpeg_resampler():
         app = web.Application()
         app.router.add_get("/audio", serve)
         async with TestServer(app) as server:
-            async with contextlib.aclosing(audio._stream_tts_audio(str(server.make_url("/audio")))) as chunks:
+            async with contextlib.aclosing(audio.stream(str(server.make_url("/audio")))) as chunks:
                 result = b"".join([chunk async for chunk in chunks])
         assert len(result) == 4800 * 2  # 100ms at the speaker wire rate
     asyncio.run(main())
@@ -71,7 +71,7 @@ def test_http_error_retries_only_before_any_pcm():
         app.router.add_get("/audio", serve)
         async with TestServer(app) as server:
             with pytest.raises(Exception):
-                async for _ in audio._stream_tts_audio(str(server.make_url("/audio"))):
+                async for _ in audio.stream(str(server.make_url("/audio"))):
                     pytest.fail("HTTP error yielded PCM")
         assert len(requests) == 2
     asyncio.run(main())

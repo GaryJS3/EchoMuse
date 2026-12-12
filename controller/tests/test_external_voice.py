@@ -4,7 +4,6 @@ import asyncio
 import base64
 import contextlib
 import json
-import logging
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -67,7 +66,7 @@ def isolated(monkeypatch):
 
     async def audio(url):
         yield b"response PCM"
-    monkeypatch.setattr(external.em_audio_stream, "_stream_tts_audio", audio)
+    monkeypatch.setattr(external.em_tts_audio, "stream", audio)
 
 
 def connected():
@@ -216,7 +215,7 @@ def test_disconnect_cleans_every_turn_phase(stage):
             await until(lambda: device.thinking)
         if stage == "speaking":
             await backend.handle(ws, reply(turn, audioUrl="http://test/audio", continueConversation=True))
-            await playback.wait()
+            await asyncio.wait_for(playback.wait(), 3)
         await backend.release(ws)
         assert await task is False
         assert not backend.turns and not backend.can_serve_turn("echo")
@@ -273,7 +272,7 @@ def test_decoder_failure_is_reported_and_session_released(monkeypatch):
     async def broken(url):
         raise RuntimeError("private upstream details")
         yield
-    monkeypatch.setattr(external.em_audio_stream, "_stream_tts_audio", broken)
+    monkeypatch.setattr(external.em_tts_audio, "stream", broken)
 
     async def main():
         backend, ws = connected()
@@ -451,15 +450,14 @@ def test_controller_preserves_readiness_placement_and_esphome_servers():
     source = (ROOT / "em_controller.py").read_text(encoding="utf-8")
     assert "esphome.can_serve_turn(" not in source
     assert "esphome.trigger_voice_turn(" not in source
-    for name in ("_barge_watcher", "_private_wake_turn", "_private_barge", "_stream_listen"):
-        tree = ast.parse(source)
-        fn = next((n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == name), None)
-        assert fn is not None
-        text = ast.get_source_segment(source, fn)
-        assert text.index("voice_backend.can_serve_turn(") < text.index("await _claim_wake(")
+    import _sources
+    for name in ("barge_watcher", "_private_wake_turn", "_private_barge", "_stream_listen"):
+        path, fn = _sources.find_def(name)
+        text = ast.get_source_segment(_sources.source(path), fn)
+        assert text.index("voice_backend.can_serve_turn(") < text.index("await em_wake_claim.claim_wake(")
     assert "esphome.start_esphome_servers(" in source
     assert "await esphome.device_connected(" in source
-    assert "_run_streaming_post_turn_playback(" in source
+    assert "em_playback.run_streaming_post_turn_playback(" in (ROOT / "em_turn.py").read_text()
     assert "listen=_acknowledgement_turn)" in source
     assert "stop_esphome" not in (ROOT / "em_voice_backend.py").read_text()
 
@@ -635,23 +633,23 @@ def test_existing_controller_lifecycle_restores_state_and_music(monkeypatch, sta
         finally:
             device.speaking = False
 
-    namespace = dict(asyncio=asyncio, contextlib=contextlib, Device=Device,
-                     log=logging.getLogger("test"), voice_backend=selector,
-                     esphome=SimpleNamespace(VOICE_PREROLL_DISCARD=0),
-                     em_player=SimpleNamespace(interrupt=interrupt, resume_interrupted=resume),
-                     leds_listening=noop, _push_device_state=noop, _leds_turn_end=noop,
-                     leds_spin_green=spin, _run_streaming_post_turn_playback=stream,
-                     em_listen=__import__("em_listen"),
-                     em_state=SimpleNamespace(wake_arbiter=SimpleNamespace(release=lambda d: released.append(d))))
-    source = (ROOT / "em_controller.py").read_text(encoding="utf-8")
-    tree = ast.parse(source)
-    fn = next(n for n in tree.body if isinstance(n, ast.AsyncFunctionDef) and n.name == "_run_voice_locked")
-    decision = next(n for n in tree.body if isinstance(n, ast.AsyncFunctionDef) and n.name == "_await_barge_decision")
-    namespace["BARGE_DECISION_TIMEOUT_S"] = 1
-    exec(compile(ast.Module(body=[decision, fn], type_ignores=[]), "em_controller.py", "exec"), namespace)
-
+    import _oww_stub
+    _oww_stub.install()
+    try:
+        import em_turn
+    finally:
+        _oww_stub.uninstall()
+    monkeypatch.setattr(em_turn.esphome, "VOICE_PREROLL_DISCARD", 0)
+    monkeypatch.setattr(em_turn.em_player, "interrupt", interrupt)
+    monkeypatch.setattr(em_turn.em_player, "resume_interrupted", resume)
+    monkeypatch.setattr(em_turn.em_device, "push_device_state", noop)
+    monkeypatch.setattr(em_turn.em_leds, "leds_listening", noop)
+    monkeypatch.setattr(em_turn.em_leds, "leds_turn_end", noop)
+    monkeypatch.setattr(em_turn.em_leds, "leds_spin_green", spin)
+    monkeypatch.setattr(em_turn.em_playback, "run_streaming_post_turn_playback", stream)
+    monkeypatch.setattr(em_turn.em_state, "wake_arbiter", SimpleNamespace(release=released.append))
     async def main():
-        task = asyncio.create_task(namespace["_run_voice_locked"](device))
+        task = asyncio.create_task(em_turn.run_voice_locked(device))
         await until(lambda: bool(backend.turns))
         turn = next(iter(backend.turns.values()))
         if stage != "listening":
@@ -660,7 +658,7 @@ def test_existing_controller_lifecycle_restores_state_and_music(monkeypatch, sta
             await until(lambda: device.thinking)
         if stage in ("speaking", "playback_failure"):
             await backend.handle(ws, reply(turn, audioUrl="http://test/audio"))
-            await playback.wait()
+            await asyncio.wait_for(playback.wait(), 3)
         if stage != "playback_failure":
             await backend.release(ws)
         await task
@@ -776,3 +774,61 @@ async def test_adaptive_input_requires_owned_session_and_rejects_new_speech():
     turn.phase = "thinking"
     await backend.handle(ws, dict(type="turn_input_end", **base, requestId="late", audioBytes=1000))
     assert ws.messages[-1]["accepted"] is False
+
+
+@pytest.mark.asyncio
+async def test_held_gate_locks_beam_once_without_forwarding_audio(monkeypatch):
+    backend, ws = connected()
+    device = Device()
+    monkeypatch.setattr(external.em_speechgate, "new_turn", lambda: SimpleNamespace(prob=lambda _: 0.0))
+    turn = external.Turn(device, ws)
+    for _ in range(3):
+        device.voice_queue.put_nowait(b"\x00\x10" * 1280)
+    device.voice_queue.put_nowait("vad_no_speech_timeout")
+    assert await backend._input(turn, 0) == "no_speech_timeout"
+    assert device.beams == 1
+    assert turn.audio_bytes == 0
+    assert ws.messages == []
+
+
+@pytest.mark.asyncio
+async def test_external_persistence_uses_current_turn_writer(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+    import em_api
+    import em_db
+
+    device = Device()
+    device.last_wake_mono = device.pending_playback_stats = None
+    push = AsyncMock()
+    monkeypatch.setattr(em_api.em_events, "push", push)
+    em_db.init(str(tmp_path / "external.db"))
+    try:
+        em_db.register_new_device(device.device_id, "127.0.0.1", "test")
+        record = dict(trigger="button", outcome="ok", total_ms=325)
+        await em_api._persist_external_turn(device, record)
+        assert record["turn_id"] > 0
+        assert em_db.get_turns(device.device_id)[0]["outcome"] == "ok"
+        push.assert_awaited_once_with(dict(type="turn_complete", device_id=device.device_id, turn=record))
+    finally:
+        em_db.close()
+
+
+@pytest.mark.asyncio
+async def test_voice_backend_settings_through_registered_routes(monkeypatch):
+    from unittest.mock import AsyncMock
+    import em_routes_system as routes
+
+    stored = {}
+    monkeypatch.setattr(routes.db, "get_all_config", lambda: dict(stored))
+    monkeypatch.setattr(routes.db, "set_config", lambda key, value: stored.update({key: value}))
+    monkeypatch.setattr(em_auth, "resolve_session", AsyncMock(return_value={"role": "admin"}))
+    app = web.Application()
+    routes.register(app)
+    async with TestClient(TestServer(app)) as client:
+        path = "/api/system/config"
+        assert (await (await client.get(path)).json())["voiceBackend"] == "esphome"
+        assert (await client.patch(path, json={"voiceBackend": "invalid"})).status == 400
+        assert (await client.patch(path, json={"voiceBackend": "external"})).status == 200
+        assert stored == {"voiceBackend": "external"}
+        assert selector.name() == "external"
+        assert (await (await client.get(path)).json())["voiceBackend"] == "external"

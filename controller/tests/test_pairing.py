@@ -15,7 +15,7 @@ import pytest
 import em_pairing as P
 
 CONTROLLER = Path(__file__).resolve().parents[1]
-DEV = "G090LF1180571VVV"
+DEV = "G090LF9920671VVV"
 
 
 @pytest.fixture(autouse=True)
@@ -58,7 +58,7 @@ def test_done_closes_both():
 
 def test_devices_are_separate():
     P.approve(DEV, now=100)
-    assert not P.approved("G090LF11752215LE", now=100)
+    assert not P.approved("G090LF99305515LE", now=100)
 
 
 # ── wiring ──────────────────────────────────────────────────────────────────
@@ -84,7 +84,7 @@ def _names_in_call(call):
 def test_an_approved_pairing_rotates_before_the_auth_decision():
     fn = _fn(_tree("em_controller.py"), "handle_control")
     clears = [c for c in _calls(fn, "run_in_executor") if "clear_device_token" in _names_in_call(c)]
-    auth = _calls(fn, "_link_auth_ok")
+    auth = _calls(fn, "link_auth_ok")
     assert clears and auth
     assert clears[0].lineno < auth[0].lineno
 

@@ -43,6 +43,11 @@ func TestBiscuitResolvesToTheNumbersItAlwaysUsed(t *testing.T) {
 	if !reflect.DeepEqual(l.LightSensors, wantALS) || l.HCI != "/dev/stpbt" {
 		t.Errorf("light sensors %+v, hci %q", l.LightSensors, l.HCI)
 	}
+	// Biscuit's driver blocks in read(), and os.File has read it since the
+	// proxy was written.
+	if l.HCIPollRead {
+		t.Error("hci poll read: biscuit reads its node as a file")
+	}
 	if len(l.Problems) != 0 {
 		t.Errorf("parts not found by name on the fixture: %v", l.Problems)
 	}
@@ -111,8 +116,16 @@ func TestDonutResolvesByNameOnly(t *testing.T) {
 	if l.Mics.NumMics() != 4 || l.Mics.Format != S32LE || len(l.MicMutes) != 4 {
 		t.Errorf("mics %+v, mutes %q", l.Mics, l.MicMutes)
 	}
-	if l.MuteLEDGPIO != "" || l.HCI != "" {
-		t.Errorf("mute LED gpio %q, hci %q: neither is measured on the Dot 3", l.MuteLEDGPIO, l.HCI)
+	if got := strings.Join(l.MicADCs(), ""); got != "AB" {
+		t.Errorf("mic ADCs %q, want AB: ADC_C/D are not fitted", got)
+	}
+	if l.MuteLEDGPIO != "" {
+		t.Errorf("mute LED gpio %q on a board whose mute LED is the privacy driver's", l.MuteLEDGPIO)
+	}
+	// Its driver returns 0 bytes when nothing is queued, so the node is
+	// read through poll.
+	if l.HCI != "/dev/stpbt" || !l.HCIPollRead {
+		t.Errorf("hci %q, poll read %v: the Dot 3's node must be read through poll", l.HCI, l.HCIPollRead)
 	}
 	if l.Speaker.AmpSwitch != "" || l.Speaker.Volume.Unity != "255" {
 		t.Errorf("speaker %+v: the TAS2770 has no amp switch and unity at 255", l.Speaker)
@@ -240,6 +253,10 @@ func TestEveryCaptureStatesItsMicArray(t *testing.T) {
 		}
 		if a.EchoRef >= 0 && (a.EchoRef < a.NumMics() || a.EchoRef >= a.Channels) {
 			t.Errorf("%s: loopback ch%d is a mic or outside the frame", b.ID, a.EchoRef)
+		}
+		// A side is the left or the right, and only a loopback has one.
+		if a.EchoRefSide < 0 || a.EchoRefSide > 1 || (a.EchoRef < 0 && a.EchoRefSide != 0) {
+			t.Errorf("%s: loopback side %d (loopback ch%d)", b.ID, a.EchoRefSide, a.EchoRef)
 		}
 		// A microphone the firmware reads is one mute must silence in
 		// hardware too.
@@ -455,6 +472,15 @@ func TestTLVInputGainsCoverEveryChannelAndAreOff(t *testing.T) {
 	checkTable(t, tlvInputGains, want, "0")
 }
 
+// Biscuit's ch8 loops back the playback's RIGHT channel (SETUP.md,
+// 2026-08-29), and radar reads the same array (its tap test, 2026-10-23).
+// The AEC's de-aliasing matches on that side once the two differ (#273).
+func TestBiscuitsLoopbackIsTheRightChannel(t *testing.T) {
+	if a := BiscuitMics(); a.EchoRef != 8 || a.EchoRefSide != 1 {
+		t.Errorf("biscuit loopback ch%d side %d, want ch8 side 1 (right)", a.EchoRef, a.EchoRefSide)
+	}
+}
+
 func checkTable(t *testing.T, table []Ctl, want map[string]bool, value string) {
 	t.Helper()
 	got := map[string]bool{}
@@ -499,5 +525,39 @@ func TestTLVJackIsStocks(t *testing.T) {
 	}
 	if tlvJack.Insert[0].Values[0] != "Off" || tlvJack.Remove[2].Values[0] != "On" {
 		t.Errorf("amp: insert %v, remove %v", tlvJack.Insert[0], tlvJack.Remove[2])
+	}
+}
+
+func TestMicADCsAreTheMutedOnes(t *testing.T) {
+	for _, c := range []struct {
+		mutes []string
+		want  string
+	}{
+		{tlvMicMutes, "ABCD"},
+		{nil, "ABCD"}, // none stated: the old four
+		{[]string{"ADC_A Left Mute", "ADC_A Right Mute"}, "A"},
+		{[]string{"Mic Mute"}, "ABCD"},
+	} {
+		l := &Layout{MicMutes: c.mutes}
+		if got := strings.Join(l.MicADCs(), ""); got != c.want {
+			t.Errorf("%q: %q, want %q", c.mutes, got, c.want)
+		}
+	}
+}
+
+// The canceller frame divides the 1280-sample wake chunk (aec.ValidFrame
+// takes the same set and falls back to 1280 on anything else, which would
+// silently undo a board's measured choice). Donut's 160 is measured
+// (2026-11-21: 11 of 12 barge-ins at 3 m against 4 of 8 at 1280).
+func TestEveryBoardStatesAnAllowedAECFrame(t *testing.T) {
+	for _, b := range Known {
+		switch f := b.Hardware.Mics.AECFrame; f {
+		case 0, 160, 320, 640, 1280:
+		default:
+			t.Errorf("%s: AECFrame %d is not 0, 160, 320, 640 or 1280", b.ID, f)
+		}
+	}
+	if f := donutMics.AECFrame; f != 160 {
+		t.Errorf("donut's canceller frame is %d, measured best at 160", f)
 	}
 }

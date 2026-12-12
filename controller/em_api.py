@@ -304,8 +304,8 @@ async def notify_device_pending(device_id: str, ip: str) -> None:
 
 
 async def _persist_external_turn(device, record):
-    import em_esphome
-    await em_esphome._persist_turn(device, record)
+    import em_turn_record
+    await em_turn_record.persist_turn(device, record)
     await em_events.push({"type": "turn_complete", "device_id": device.device_id, "turn": record})
 
 

@@ -1,16 +1,21 @@
-# Rooting the Echo Dot Gen 2 (biscuit)
+# Rooting the Echo Dot 2nd gen (biscuit) and the Echo 2nd gen (radar)
 
 > **You do this at your own risk. We accept no responsibility for negative
 > outcomes experienced.**
 
-> **Which amonet version?** Either. **v1.1.0** leaves the Echo on FireOS 5,
-> where the wizard offers emOS or FireOS with root. **v2.0.0** moves it to
-> FireOS 6, where the wizard offers emOS. [firebreak](#unlocking-with-firebreak)
-> moves a Dot between them.
+> **Which target?** On the Dot, either: the wizard installs emOS on both.
+> `unlock fireos5` leaves it on FireOS 5, and `unlock fireos6` (firebreak's
+> default) on FireOS 6. [firebreak](#unlocking-with-firebreak) moves a Dot
+> between them. The Echo 2nd gen has only `unlock fireos6`.
 
-EchoMuse needs an Echo Dot Gen 2 that is already unlocked and running
-FireOS 5, or FireOS 6 for emOS. Two separate jobs get you there, and they carry very different
-risk.
+EchoMuse needs an Echo Dot 2nd gen or an Echo 2nd gen that is already
+unlocked and running FireOS 5 (Dot only) or FireOS 6. **The unlock
+is a prerequisite that EchoMuse doesn't do itself.** firebreak does it, and
+bboe, who wrote firebreak, helps with it in `#support-device-unlocking` on the
+[Discord](https://discord.gg/vAPHMDvREG). R0rt1z2's XDA thread for each device
+is the reference for the exploit underneath.
+
+Two separate jobs get you there, and they carry very different risk.
 
 ## Hardware
 
@@ -20,6 +25,10 @@ risk.
 - RAM: 512MB
 - OS: FireOS 5 (Android 5.1, API 22) — see the note below on FireOS 6
 - MicroUSB cable required
+
+The Echo 2nd gen (radar, 2017) shares the Dot's SoC, microphones, LED ring
+and buttons; its speaker differs ([boards](boards.md#the-echo-2nd-gen-radar)).
+It ships with FireOS 6 only.
 
 > **Which FireOS boots depends on which amonet you used.** Up to v1.1.0, only
 > FireOS 5 based ROMs boot after unlocking; R0rt1z2's thread said flashing
@@ -40,7 +49,8 @@ risk.
 > by reading the architecture out of your own escrowed boot image rather than
 > asking you.
 >
-> The FireOS flow needs **v1.1.0**, since it boots the device's own Android 5.
+> The wizard's older FireOS flow, kept for support, needs **v1.1.0**, since it
+> boots the device's own Android 5.
 
 ## What you need
 
@@ -68,76 +78,75 @@ risk.
 
 ## Unlocking with firebreak
 
-[firebreak](https://github.com/bboe/firebreak) unlocks the Dot over USB with
-R0rt1z2's amonet, from one command. It reads the state the Dot is in, does
-the next step, and stops at the target you name. A stopped run picks up where
-it left off.
+[firebreak](https://github.com/bboe/firebreak) unlocks the Echo over USB
+with R0rt1z2's amonet, from one command. It reads the state the Echo is in,
+does the next step, and stops at the target you name. A stopped run picks up
+where it left off. Its README is the source of truth for what each device
+supports; this is a summary of v1.5.0.
 
-| target | the Dot ends with |
-| --- | --- |
-| `amonet-biscuit-v1.1.0-bboe` (default) | rooted FireOS 5.5.5.4 on amonet v1.1.0, with Magisk 17.3 and TWRP 3.7.0_9-bboe2 |
-| `amonet-biscuit-v2.0.0` | rooted FireOS 6 on amonet v2.0.0, for emOS |
-| `stock` | stock FireOS 6, build 8149 unless you name another, with the Dot erased |
+| device | command | the Echo ends with |
+| --- | --- | --- |
+| Dot 2nd gen | `unlock` (or `unlock fireos6`) | rooted FireOS 6 on amonet v2, for emOS |
+| Dot 2nd gen | `unlock fireos5` | rooted FireOS 5.5.5.4 on amonet v1.1.0, with TWRP 3.7.0_9-bboe2 |
+| Echo 2nd gen | `unlock` (or `unlock fireos6`) | rooted FireOS 6 on amonet-radar, for emOS |
+| either | `stock` | stock FireOS 6, build 8349 unless you name another, with the Echo erased |
 
 Install adb, fastboot and uv as [its
-README](https://github.com/bboe/firebreak#run-it) says for your OS, then run:
+README](https://github.com/bboe/firebreak#install) says for your OS, then run:
 
 ```sh
-uvx firebreak@latest
+uvx firebreak@latest unlock
 ```
 
-Add a target to the end to move the Dot to it, for example
-`uvx firebreak@latest amonet-biscuit-v2.0.0`.
-
-- The `amonet-biscuit-v2.0.0` target opens your browser to download
-  `boot-root.zip` from the XDA thread. Save it to your Downloads folder and
-  the run carries on.
-- Do not set up a stock Dot in the Alexa app first. On WiFi it can update to
+- `unlock fireos6` roots FireOS 6 8349 and keeps the Echo's setup. An older
+  FireOS 6 is updated to 8349 first. With `--factory-reset` it installs
+  FireOS 6 8349 in both slots and erases the Echo. If the wizard reports that
+  FireOS 6 is not in both slots, this is the fix.
+- Do not set up a stock Echo in the Alexa app first. On WiFi it can update to
   a build firebreak does not support.
 - The wizard accepts TWRP 3.7.0_9-bboe2 as amonet v1.1.0's.
-- The wizard's FireOS flow needs `f1r30s.zip` from the XDA thread, which
-  firebreak does not install. Have it ready for step 3. The emOS flow does
-  not need it.
-- When a run fails, run it again with `--report` and paste what it prints in
-  `#support-device-unlocking` on the
+- When a run fails, run `uvx firebreak@latest report` and paste what it
+  prints in `#support-device-unlocking` on the
   [Discord](https://discord.gg/vAPHMDvREG).
 
 **This is the part that can ruin a device.** It runs a bootrom exploit,
-rewrites the bootloaders and the partition table, and wipes userdata. A
-failure here can leave a Dot that needs its case opened and a contact on the
-board shorted, which `uvx firebreak@latest --short` walks through. Do not
+rewrites the bootloaders and the partition table, and can wipe userdata. A
+failure here can leave an Echo that needs its case opened and a contact on
+the board shorted, which `uvx firebreak@latest short` walks through. Do not
 start on a device you cannot afford to lose.
 
 The bootrom exploit, the persistent unlock and TWRP are R0rt1z2's
-[amonet-biscuit](https://xdaforums.com/t/unlock-root-twrp-unbrick-amazon-echo-dot-2nd-gen-2016-biscuit.4761416/), and the XDA thread is the reference for them.
+[amonet-biscuit](https://xdaforums.com/t/unlock-root-twrp-unbrick-amazon-echo-dot-2nd-gen-2016-biscuit.4761416/) for the Dot and [amonet-radar](https://xdaforums.com/t/unlock-root-twrp-unbrick-amazon-echo-2nd-gen-2017-radar.4801290/) for the Echo, and
+each XDA thread is the reference for its device.
 
 ## Where EchoMuse picks up
 
 Everything below assumes you already have:
 
-- An Echo Dot Gen 2 (**biscuit**) with the persistent unlock applied
+- An Echo Dot 2nd gen (**biscuit**) or Echo 2nd gen (**radar**) with the
+  persistent unlock applied
 - **TWRP** installed and bootable
-- **FireOS 5** installed (amonet v1.1.0), or **FireOS 6** in both slots (v2.0.0)
+- On the Dot, **FireOS 5** installed (amonet v1.1.0) or **FireOS 6** in both
+  slots (amonet v2); on the Echo, **FireOS 6** in both slots
 
 Once those are done, EchoMuse takes over. The provisioning wizard in the
 dashboard handles the rest — see the [Quickstart](quickstart.md). It starts
 from a device already in that state; it does not run the exploit.
 
-### The wizard has two flows, and they write different things
+### The wizard installs emOS
 
-**This matters before you start, because they are not equally reversible.**
+Nine steps, all inside TWRP. It escrows your boot partition and hands you the
+file, then replaces that partition with an image built from your own kernel
+and device trees plus our init. The result runs no Amazon userspace at all.
+See [`emos/README.md`](../emos/README.md).
 
-- **emOS** — the current default. Nine steps, all inside TWRP. It escrows your
-  boot partition and hands you the file, then replaces that partition with an
-  image built from your own kernel and device trees plus our init. The result
-  runs no Amazon userspace at all. See [`emos/README.md`](../emos/README.md).
-- **FireOS** — thirteen steps, chosen on the wizard's first step (or by
-  adding `?flow=fireos` to the dashboard URL).
-  Keeps Android and adds root: the SELinux cmdline patch, Magisk, and the
-  root-grant database. This is the path every device in the field took.
+Controllers before 2.28.0 also offered a **FireOS** flow: thirteen steps that
+keep Android and add root (the SELinux cmdline patch, Magisk and the
+root-grant database). Most Echoes set up before then took it, and they keep
+working as they are. The wizard no longer offers it; adding `?flow=fireos` to
+the dashboard URL still reaches it, for support, until its code is removed.
 
-Both leave a failed step with the device still in TWRP and say so. The
-difference that matters afterwards:
+A step that fails in TWRP leaves the device there and says so.
 
 **A device on emOS has no adb, so the wizard cannot see it until it is back
 in TWRP.** Run `/init recovery` from the emOS USB console (emOS 0.4 or later),
@@ -217,26 +226,22 @@ because it is time-critical:
 That state is recoverable, but the easy routes are gone: getting back in means
 opening the case and shorting a pin on the board to reach the bootrom, which
 R0rt1z2's thread documents and describes as not especially difficult, and
-`uvx firebreak@latest --short` walks through. A device
+`uvx firebreak@latest short` walks through. A device
 sitting in fastboot or TWRP on the end of a cable needs none of that.
 Repeatedly power cycling one that will not boot is what turns the first
 situation into the second.
 
 ## How well tested is this?
 
-**The two flows have very different amounts of evidence behind them, and the
-default is the newer one.**
+**The emOS flow has less field history than the FireOS flow it replaced.**
+Eight devices went through the FireOS flow's steps without a failure, all of
+them the same model set up by the same person.
 
-Eight devices have been through the **FireOS** flow's steps without a failure.
-That is a small sample, all of it on the same model by the same person, so
-treat it as encouraging rather than conclusive.
-
-The **emOS** flow has completed end to end on hardware, but only recently and
-on a handful of devices. Its first full run against a device restored to
-genuine stock failed at four separate steps before it worked — all four were
-faults in the wizard's own checks rather than in the writes, and all four are
-fixed, but that is the maturity to price in. If you want the better-evidenced
-path today, pick FireOS on the wizard's first step.
+The emOS flow has completed end to end on a handful of devices. Its first full
+run against a device restored to genuine stock failed at four separate steps
+before it worked. All four were faults in the wizard's own checks rather than
+in the writes, and all four are fixed. It ran again for the 2.28.0 acceptance
+test, on a Dot unlocked with firebreak to FireOS 6, and passed.
 
 ## Recovery
 
@@ -254,7 +259,8 @@ ten seconds to put the old boot image back.
    not TWRP.
 3. Apply power with the button still held.
 4. Wait for the ring to change — that is the confirmation you are in recovery,
-   and you can let go once you see it.
+   and you can let go once you see it. TWRP's ring is **solid white** on
+   amonet v2.0.0, and **cyan with alternate lights flashing** on amonet v1.1.0.
 
 `adb reboot recovery` is the easy route and it needs a device that is already
 up, which is exactly what you do not have here.
@@ -277,7 +283,7 @@ The light ring says which case you are in:
 | Filling, then white, then fading | Up and on the network | Nothing — done, about 30 seconds |
 | Two lit segments at the bottom, throbbing | Waiting for the network | Nothing — this is most of the boot |
 | Solid amber | emOS is restoring its own last known-good image | **Leave it.** It reboots itself |
-| Red, stopped | A boot stage failed | Recoverable — go to TWRP and restore |
+| Red, stopped | A boot stage failed, or saved WiFi details gave no connection for two minutes | Recoverable — go to TWRP and restore. For WiFi, set the network from the USB console with `em-wifi` instead |
 | One segment orbiting a full blue ring, for more than a minute | emOS never started | Go to TWRP and restore |
 
 Restore the image from TWRP if the ring ends red and stopped, or as a single
@@ -299,8 +305,10 @@ recovery and unbricking.
 
 ## Credits
 
-- **R0rt1z2** — [amonet-biscuit](https://xdaforums.com/t/unlock-root-twrp-unbrick-amazon-echo-dot-2nd-gen-2016-biscuit.4761416/):
-  persistent unlock, TWRP and unbrick for this device
+- **R0rt1z2** — [amonet-biscuit](https://xdaforums.com/t/unlock-root-twrp-unbrick-amazon-echo-dot-2nd-gen-2016-biscuit.4761416/) and
+  [amonet-radar](https://xdaforums.com/t/unlock-root-twrp-unbrick-amazon-echo-2nd-gen-2017-radar.4801290/): persistent unlock, TWRP and unbrick for each device
+- **bboe** — [firebreak](https://github.com/bboe/firebreak): runs those
+  unlocks from one command
 - **Dragon863** — [EchoCLI](https://github.com/Dragon863/EchoCLI): tethered root research
 - **Binozo** — [GoTinyAlsa](https://github.com/Binozo/GoTinyAlsa) and the original EchoGo SDK
 
@@ -309,7 +317,8 @@ recovery and unbricking.
 # Manual reference
 
 The wizard performs the steps below for you. They are the **FireOS flow on an
-amonet v1.1.0 device**; the emOS flow does none of them. They are kept here for anyone
+amonet v1.1.0 device**, which the wizard no longer offers; the emOS flow does
+none of them. They are kept here for anyone
 provisioning by hand, debugging a wizard step, or wanting to know exactly what
 is being done to their device before letting something do it automatically.
 

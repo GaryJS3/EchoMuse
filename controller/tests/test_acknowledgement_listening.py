@@ -166,7 +166,7 @@ async def test_actual_controller_callback_starts_turn_stream_and_restores_wake_s
                              mic_start_turn=lambda: control("turn"), mic_start=lambda: control("wake"))
     tree = ast.parse((ROOT / "em_controller.py").read_text(encoding="utf-8"))
     fn = next(n for n in ast.walk(tree) if isinstance(n, ast.AsyncFunctionDef) and n.name == "_acknowledgement_turn")
-    namespace = dict(asyncio=asyncio, _device_ref=device, _run_voice_locked=run)
+    namespace = dict(asyncio=asyncio, _device_ref=device, em_turn=SimpleNamespace(run_voice_locked=run))
     exec(compile(ast.Module(body=[fn], type_ignores=[]), "em_controller.py", "exec"), namespace)
     with pytest.raises(asyncio.CancelledError):
         await namespace[fn.name](lambda: control("opened"))

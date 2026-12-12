@@ -1,4 +1,13 @@
-"""Shared URL-to-wire-PCM streaming decoder, extracted unchanged from ESPHome."""
+"""
+em_tts_audio.py — Home Assistant's TTS audio, fetched and decoded to wire PCM
+
+Moved out of em_esphome unchanged (2026-11-12): the voice turn streams a
+reply with stream(), and announcements fetch one whole with fetch(). Both
+give 48 kHz mono S16_LE, the rate the device plays, so nothing downstream
+resamples.
+"""
+
+from __future__ import annotations
 
 import asyncio
 import contextlib
@@ -7,12 +16,13 @@ from typing import AsyncIterator
 
 import em_wav
 
-# Preserve the original decoder's logging category as well as its behavior.
 log = logging.getLogger("echomuse.esphome")
+
+# The rate the device plays: TTS is asked for, and decoded to, exactly this.
 WIRE_RATE = 48000
 
 
-async def _stream_tts_audio(url: str) -> AsyncIterator[bytes]:
+async def stream(url: str) -> AsyncIterator[bytes]:
     """
     Incrementally fetch and decode HA TTS audio to 48kHz mono S16_LE PCM.
 
@@ -27,7 +37,7 @@ async def _stream_tts_audio(url: str) -> AsyncIterator[bytes]:
         try:
             # aclosing, as below: a barge-in closes this generator, and the
             # inner one must tear ffmpeg down NOW, not when collected.
-            async with contextlib.aclosing(_stream_tts_audio_once(url)) as once:
+            async with contextlib.aclosing(_stream_once(url)) as once:
                 async for pcm in once:
                     emitted = True
                     yield pcm
@@ -36,7 +46,7 @@ async def _stream_tts_audio(url: str) -> AsyncIterator[bytes]:
             last_exc = err
             if attempt == 0 and not emitted:
                 log.warning(
-                    f"_stream_tts_audio: stream failed before playback ({err}) "
+                    f"TTS stream failed before playback ({err}) "
                     "— retrying once"
                 )
                 await asyncio.sleep(0.5)
@@ -46,8 +56,8 @@ async def _stream_tts_audio(url: str) -> AsyncIterator[bytes]:
     raise last_exc
 
 
-async def _stream_tts_audio_once(url: str) -> AsyncIterator[bytes]:
-    """Run one HTTP streaming attempt for _stream_tts_audio.
+async def _stream_once(url: str) -> AsyncIterator[bytes]:
+    """Run one HTTP streaming attempt for stream().
 
     A WAV already at the wire format (what we declare to HA — see
     supported_formats) is passed straight through: no decoder, so nothing is
@@ -200,3 +210,78 @@ async def _ffmpeg_decode(encoded: AsyncIterator[bytes]) -> AsyncIterator[bytes]:
             *[t for t in (feeder, stderr_task) if t is not None],
             return_exceptions=True,
         )
+
+
+async def fetch(url: str) -> bytes:
+    """
+    Fetch TTS audio from HA and decode to 48kHz mono S16_LE PCM — the
+    device wire rate, so downstream (EQ → stream) never resamples.
+
+    Uses ffmpeg subprocess — handles MP3, WAV, FLAC, OGG transparently
+    regardless of which TTS provider HA is configured with. When HA honours
+    our declared supported_formats the URL already serves 48kHz mono WAV
+    and the -ar here is a no-op; otherwise ffmpeg's proper resampler does
+    the conversion (better than the numpy linear interpolation this
+    replaced, which cost ~2dB above 8kHz).
+
+    Requires ffmpeg in PATH (installed via Dockerfile apt-get).
+    """
+    import aiohttp
+    # One retry on fetch failure — observed intermittent tts_proxy fetch
+    # failures (outcome=tts_error, tts_bytes=0) where the URL was valid and
+    # the very next turn fetched fine. A single 0.5s-backoff retry converts
+    # those from a silent dead turn into ~1s of extra latency.
+    last_exc: Exception | None = None
+    for attempt in range(2):
+        try:
+            async with aiohttp.ClientSession() as session:
+                # 60s, not 10s: HA's tts_proxy generates the audio while we
+                # hold this GET open, so this is a synthesis deadline, not a
+                # download one. Whether that shows up here or in tts_gen
+                # depends on the engine — a streaming-capable one hands over
+                # the URL early and does the work during the fetch, which is
+                # how a long response (a read-aloud story) blew the old 10s
+                # cap. Reported by @kopiro in #28.
+                #
+                # Voice-turn TTS no longer uses this buffered helper, but
+                # standalone announcements still do.
+                async with session.get(url, timeout=aiohttp.ClientTimeout(total=60)) as resp:
+                    resp.raise_for_status()
+                    audio_bytes = await resp.read()
+            break
+        except Exception as e:
+            last_exc = e
+            if attempt == 0:
+                log.warning(f"TTS fetch failed ({e}) — retrying once")
+                await asyncio.sleep(0.5)
+    else:
+        raise last_exc
+
+    log.debug(f"TTS fetch: fetched {len(audio_bytes)}b, decoding via ffmpeg")
+
+    proc = await asyncio.create_subprocess_exec(
+        "ffmpeg", "-hide_banner", "-loglevel", "error",
+        "-i", "pipe:0",
+        "-f", "s16le", "-ar", str(WIRE_RATE), "-ac", "1",
+        "pipe:1",
+        stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    # C1b fix (2026-07-05 review): the aiohttp fetch above is capped at 10s,
+    # but proc.communicate() had no timeout at all — if ffmpeg wedges on
+    # malformed/truncated input, this could hang the turn indefinitely with
+    # no way out. Cheap insurance: 15s cap, kill the process on timeout.
+    try:
+        pcm, err = await asyncio.wait_for(
+            proc.communicate(input=audio_bytes), timeout=15.0
+        )
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.wait()
+        raise RuntimeError("ffmpeg decode timed out after 15s")
+    if proc.returncode != 0:
+        raise RuntimeError(f"ffmpeg decode failed: {err.decode()[:200]}")
+
+    log.debug(f"TTS fetch: decoded to {len(pcm)}b PCM (48kHz mono S16_LE)")
+    return pcm

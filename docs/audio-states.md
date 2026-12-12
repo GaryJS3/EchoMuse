@@ -33,13 +33,14 @@ These are settled and the rest follows from them.
 
 - **The device mixes; the controller decides.** Two independent PCM streams
   reach the device and are summed at the ALSA write
-  (`speaker/pcm_speaker.go:277`). The controller never mixes.
+  (`Mixer.Mix` in `device/internal/bindings/speaker/mix.go`, called from the
+  write loop in `pcm_speaker.go`). The controller never mixes.
 - **Voice is never attenuated.** Ducking lowers the bed under it, never the
   response itself.
 - **Audio that has left the controller cannot be un-sent.** `LEAD_S` = 4.0s of
   music is already in the device's buffer when a wake word fires, against a
   device depth of `audioChanDepth` = 128 × 42.7ms ≈ **5.46s**
-  (`pcm_speaker.go:37`). Anything the controller wants to change about audio
+  (`audioChanDepth` in `pcm_speaker.go`; a period is 2048 frames at 48kHz). Anything the controller wants to change about audio
   already in flight needs a control message, not a change of what it sends.
 - **A voice turn ducks music; it does not pause it.** Pausing needs a seek to
   resume and a Music Assistant flow stream cannot seek, so a 28s turn cost 28s
@@ -87,13 +88,13 @@ than to weaken this rule.
 
 **`0x04` and `0x05` mean different things in each direction** and are
 disambiguated only by which way the frame is travelling
-(`device/internal/client/data.go:27-45`). Nothing enforces that beyond the
-reader being on one end of the socket. Worth knowing before adding a frame
-type.
+(the frame-type constants in `device/internal/client/data.go`). Nothing
+enforces that beyond the reader being on one end of the socket. Check this
+before adding a frame type.
 
 The device holds one `audioStream` per plane, each `audioChanDepth` deep, and
 mixes them at the write with the current duck gain applied to music only
-(`pcm_speaker.go:123-125`, `:277`). The sum **saturates rather than wraps** — a
+(`voice`, `music` and `duckTarget` on `PcmSpeaker` in `pcm_speaker.go`). The sum **saturates rather than wraps** — a
 wrap turns a loud peak into a full-scale opposite-polarity one, far worse than
 clipping.
 
@@ -102,7 +103,7 @@ clipping.
 ## 4. Capability degradation — `audio_mix`
 
 `em_player._frame_types()` picks the plane from the device's announced
-capability (`em_player.py:70`):
+capability (`controller/em_player.py`):
 
 | Firmware | Music plane | Voice turn does | Consequence |
 |---|---|---|---|
@@ -121,22 +122,20 @@ silence, not degraded behaviour.
 
 | # | Precondition | Action | Music | Voice | Status |
 |---|---|---|---|---|---|
-| V1 | music playing, `audio_mix` | `interrupt()` sets `ducked`, sends `duck on`, feed lead drops `LEAD_S` 4.0s → `TURN_LEAD_S` 1.0s to yield the shared data plane | continues, attenuated by `duckDb` (default −18dB) | response on `0x02` | [today] |
+| V1 | music playing, `audio_mix` | `interrupt()` increments `duck_depth`, sends `duck on` on the first, feed lead drops `LEAD_S` 4.0s → `TURN_LEAD_S` 1.0s to yield the shared data plane | continues, attenuated by `duckDb` (default −18dB) | response on `0x02` | [today] |
 | V2 | music playing, no `audio_mix` | `interrupt()` → `pause()`, `resume_after = True` | stops, bookmarked | response on `0x02` | [today] |
 | V3 | turn ends | `resume_interrupted()` releases ownership, `duck off` | back to unity | — | [today] |
 | V4 | user command during the turn | recorded as `pending`; **overrides** our auto-resume | last write wins | — | [today] |
-| V5 | duck released before the response finishes | — | **lifts early, competes with the tail** | — | **bug, #261** |
+| V5 | a second owner overlaps the turn | `interrupt()` increments `duck_depth`; only the last `resume_interrupted()` sends `duck off` | stays ducked until the last owner ends | — | [today], fixed in #261 |
 
 Before the V1 mix, firmware applies `responseLevel` only to the voice plane:
 Low / Medium / High request 0 / +6 / +12dB above device volume. The effective
 boost is capped against the live device-volume ramp, so the combined gain
 cannot exceed unity and converges to no boost at maximum volume.
 
-**V5 is #261 and is unexplained.** `em_player` logs only the failure paths
-(`duck failed` / `unduck failed`), so a duck that is sent, applied, and then
-released early is completely silent in the log. Add the log line before
-theorising: "the duck never went out" and "the duck went out and something
-released it" want opposite investigations.
+**V5 was #261**: the first of two overlapping owners to finish lifted the
+duck. `em_player` now logs each step (`duck ON`, `duck held`, `duck released`)
+with the depth, as well as `duck failed` / `unduck failed`.
 
 ### 5.2 Stop and flush
 
@@ -148,8 +147,9 @@ released it" want opposite investigations.
 | F4 | voice turn starts over music | **neither** | flushing would discard the buffered audio that makes ducking instant, and on a non-seekable stream it is gone for good | [today] |
 | F5 | alarm dismissed | `speaker_flush` | otherwise the ring plays out of ~5.5s of device buffer | **[today]** |
 
-The gate for F1/F2 is `em_player.py:481`. **A voice turn must never send
-`music_flush`** — the device's own handler says so (`control.go:520`) and it is
+The gate for F1/F2 is `_halt` in `em_player.py`. **A voice turn must never send
+`music_flush`** — the device's own handler says so (the `music_flush` case in
+`device/internal/client/control.go`) and it is
 the whole reason the second plane exists.
 
 ### 5.3 Timer alarm **[today — #167]**
@@ -169,7 +169,7 @@ process.
 
 ---
 
-## 6. Sendspin — a second producer for the music plane **[built — Early Access firmware, on hardware since 2026-10-01]**
+## 6. Sendspin — a second producer for the music plane **[shipped in 2.26.0; on hardware since 2026-10-01]**
 
 Synchronised multi-room playback via the Open Home Foundation's Sendspin
 protocol, which Music Assistant speaks natively. Placement decided 2026-08-22
@@ -213,7 +213,7 @@ The alternative — the controller runs the client and re-streams over `0x04`
 | Identity | X25519 keypair in `/data/local/etc/echomuse/sendspin.json`; its public key is the `client_id`. Losing the file unpairs the device from every server | spec vectors |
 | Pairing | The Pairing PSK method only (the one a client must offer): the dashboard shows the `SP:0…` token, the user pastes it into Music Assistant. Unpaired access is a setting, off by default | 9.1.1 `initiate_pairing`; spec token vector |
 | Clock | The spec's 2-D Kalman time filter, ported line for line | aiosendspin's own filter, to the microsecond over 300 steps |
-| Codec | FLAC only, 48kHz 16-bit **mono** — one format, so the server resamples and downmixes and the device never switches output mid-stream | aiosendspin's own FLAC encoder, bit-exact |
+| Codec | **Stereo Opus first, mono FLAC second**, both 48kHz 16-bit (2026-11-10): stereo from the source, downmixed on the device (libopus for Opus, the average of the sides for FLAC and PCM). Opus is a third of mono FLAC's bytes and cheaper to decode. One list, so the device never switches output mid-stream | FLAC: aiosendspin's own encoder, bit-exact. Opus: libopus through PyAV as aiosendspin encodes, tone levels per side and in the downmix; interop on 10.2.1 and 9.1.1 |
 | DAC position | `OutputClock`: an alpha-beta tracker over the per-period ALSA delay reading — least-squares at first, narrowing to fixed gains | host test, ±2ms noise |
 | Correction | The spec's suggested strategy: whole-frame drops/repeats, ≤8 per 2048-frame period (0.39%, under the 0.5% cap); a one-shot resync past 5ms | host test, DAC ±600ppm |
 
@@ -241,10 +241,13 @@ firmware logs `[sendspin] playing:` once a minute with these counts.
 A stereo pair works with the mono-only player: set one Echo to the left
 channel and the other to the right in Music Assistant, and it selects each
 player's channel before encoding, so each Echo receives its own side as mono
-(confirmed by ear with a left/right test track).
+(confirmed by ear with a left/right test track). Asking for stereo keeps
+that: for a left or right player MA 2.10.9 pans `pan=stereo|c0=FL|c1=FL`,
+the same side on both channels, and the device's downmix gives that side
+back (from MA's code, 2026-11-10; by ear owed).
 
 CPU: 3.68% of one core for FLAC decode and ChaCha20-Poly1305 (PR #271's bench
-on a Dot). On hardware, playing and paused measured the same within noise
+on a Dot); stereo Opus at 128k decodes for 2.14% (VVV, 2026-11-10). On hardware, playing and paused measured the same within noise
 (/proc ticks over 10s), so the player's cost is below what that resolves.
 
 ### 6.3 Ownership and arbitration
@@ -285,9 +288,12 @@ places that is not what the spec (main, 2026-09-17) says. The device sends
 
 - **Fragments**: 9.1.1 uses type bytes 2 ("more") and 3 ("end"); the spec a
   type 1 with a flags byte. Both are accepted; the device never sends one.
-- **Audio chunk header**: 9 bytes in 9.1.1, 13 in the spec (adds
-  `send_ahead`). Told apart by where the FLAC frame sync sits — one reason
-  the device advertises FLAC only.
+- **Audio chunk header**: 9 bytes in 9.1.1, 13 in the spec and in 10.x
+  (Music Assistant 2.10 ships 10.2.1) (adds `send_ahead`). FLAC: told apart
+  by where the frame sync sits. Opus has none, so by byte 9: zero is
+  `send_ahead`'s top byte (any lead under 16.7s), anything else is the
+  packet's TOC, and a TOC of zero (SILK narrowband 10ms mono) is not what an
+  encoder makes of 48kHz stereo music.
 - **`supported_pair_methods`**: a list in 9.1.1, an object in the spec.
   9.1.1 rejects the object, so the list is sent.
 - **Pairing PSK flow**: `client/pair-finalize` alone in 9.1.1; the spec puts
@@ -383,7 +389,7 @@ sequence are the two that cannot be sent both ways.
 1. **Voice is never attenuated by the duck.** Only the music plane carries
    `duckTarget`.
 2. **A voice turn never flushes the music plane** (F4 above).
-3. **The mixer saturates, never wraps** (`mix_test.go:149` pins this).
+3. **The mixer saturates, never wraps** (`TestMixSaturatesRatherThanWrapping` in `mix_test.go` pins this).
 4. **Playback completion comes from the device**, not from a duration estimate.
 5. **`speaker_busy` is released in a `finally`.** [today]
 6. **Frame types are direction-scoped.** `0x04`/`0x05` are not free to reuse.

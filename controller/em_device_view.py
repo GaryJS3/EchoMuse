@@ -138,7 +138,7 @@ def _health_json(boot: dict | None) -> dict | None:
         return None
     return {
         "emmc":       em_health.emmc_summary(boot),
-        "bootReason": em_health.boot_summary(boot.get("boot_reason")),
+        "bootReason": em_health.boot_summary(boot.get("boot_reason"), boot.get("prev_clean")),
         "bootAt":     boot.get("boot_at"),
         "wearDay":    boot.get("day"),
         "emmcPart":   " ".join(x for x in (boot.get("emmc_name"), boot.get("emmc_date")) if x) or None,
@@ -234,6 +234,8 @@ def merge_device(row, boot: dict | None = None) -> dict:
         # without being able to act on it, and offering those "on" produces a
         # device that never answers.
         "owwTriggerCapable": getattr(live, "oww_trigger_capable", False) if live else False,
+        # Gates the dashboard's Identify button (#860); disabled with the reason, not silent.
+        "identifyRingCapable": getattr(live, "identify_ring_capable", False) if live else False,
         # Firmware that asks to pair itself (the owner holds the button); for
         # older firmware on a plain link the dashboard offers Pair instead.
         "pairingCapable":   getattr(live, "pairing_capable", False) if live else False,
@@ -264,6 +266,8 @@ def merge_device(row, boot: dict | None = None) -> dict:
         # capable and still be running on the software tap.
         "aecHwRefCapable": getattr(live, "aec_hw_ref_capable", False) if live else False,
         "aecRef":          getattr(live, "aec_ref", None) if live else None,
+        # SSH as the Echo reports it; the dashboard states this, never the setting.
+        "ssh":             (getattr(live, "stats", None) or {}).get("ssh") if live else None,
         # Which userspace the device booted: "emos", "fireos", or null from
         # firmware that cannot say. Null is not FireOS — the wizard, the
         # support bundle and the payload reconcile all need to tell "Android"
@@ -297,6 +301,7 @@ def merge_device(row, boot: dict | None = None) -> dict:
         # check was a support bundle.
         "ambientLightCapable":
             "ambient_light" in (getattr(live, "capabilities", []) or []) if live else False,
+        "sshCapable": "ssh" in (getattr(live, "capabilities", []) or []) if live else False,
         # WiFi change state (survives the reconnect a change causes)
         "wifi":             wifi_state(device_id),
         # The emOS image it runs (schema v30), and whether the newest release

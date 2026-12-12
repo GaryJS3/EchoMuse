@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"net"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -95,6 +96,8 @@ func main() {
 	}
 	log.SetOutput(os.Stdout)
 	log.Printf("EchoMuse %s starting", client.Version)
+	// Before anything dials: emOS has no netd for bionic's resolver.
+	platform.UseResolverFor(net.DefaultResolver, platform.Base())
 
 	deviceID := client.GetSerialNo()
 	log.Printf("Device ID: %s", deviceID)
@@ -152,7 +155,11 @@ func main() {
 	// AEC canceller — far end fed by the speaker's echo tap, near end run
 	// by the data client on the mono mic stream. Starts disabled; armed by
 	// applyAecConfig from env defaults below and on every config push.
-	canceller := aec.New(board.CurrentLayout().Mics.NumMics())
+	mics := board.CurrentLayout().Mics
+	canceller := aec.NewFrame(mics.NumMics(), mics.AECFrame)
+	// Before the speaker exists: its write loop feeds the de-aliasing ring
+	// from the first period, on the side the loopback carries (#273).
+	canceller.SetRefSide(mics.EchoRefSide)
 
 	// The level tap drives the energy-reactive LED ring ("meter" pattern).
 	// The Server doesn't exist yet when the speaker starts its pump loop,
@@ -480,6 +487,9 @@ func main() {
 		// A Bluetooth link's results have nowhere to go now, and a
 		// controller that comes back starts from no links.
 		bleBridge.DropAll()
+		// The controller's duck went with the link: it will not send
+		// `duck off` for that turn, so the local duck must not wait for it.
+		localDuck.Reset()
 		// Stop any device-local animation: the controller that owned it is
 		// gone, and the pulse below would otherwise fight its ticker. Safe to
 		// repeat — StopAnim only bumps the animator generation, and the pulse
@@ -652,6 +662,10 @@ func main() {
 		playWakeCue(pcmSpeaker)
 	})
 
+	// Identify (#860): the dashboard asks which Echo this is, and the device
+	// takes the whole ring for its own fixed time.
+	controlClient.OnIdentify(s.Identify)
+
 	controlClient.OnSendspinToken(sendspinToken)
 
 	// Speaker flush — barge-in: cut buffered TTS the moment the controller
@@ -670,7 +684,7 @@ func main() {
 	// The depth is read at duck time rather than latched, so a config change
 	// takes effect on the next turn without a restart.
 	controlClient.OnDuck(func(on bool) {
-		localDuck.Confirm()
+		localDuck.Confirm(on)
 		if on {
 			pcmSpeaker.SetDuck(config.Get().DuckDb)
 		} else {
@@ -950,6 +964,7 @@ func collectStats() client.DeviceStats {
 	cpuC, maxC, coreLimit := thermals()
 	return client.DeviceStats{
 		AmbientLux:       als.Lux(),
+		SSH:              client.ReadSSHStatus(),
 		CPUTempC:         cpuC,
 		MaxTempC:         maxC,
 		CoresOnline:      coresOnline(),
@@ -1244,13 +1259,13 @@ func applyHardwareConfig(msg config.ConfigMessage) {
 	// meeting a controller that omits the key behaves as it always did.
 	if msg.AdcDigitalGain != nil {
 		g := strconv.Itoa(*msg.AdcDigitalGain)
-		for _, adc := range []string{"A", "B", "C", "D"} {
+		for _, adc := range board.CurrentLayout().MicADCs() {
 			mixer.Set("ADC_"+adc+" Digital Volume Control", g)
 		}
 	}
 	if msg.AdcMicpga != nil {
 		g := strconv.Itoa(*msg.AdcMicpga)
-		for _, adc := range []string{"A", "B", "C", "D"} {
+		for _, adc := range board.CurrentLayout().MicADCs() {
 			mixer.Set("ADC_"+adc+" MICPGA Volume Ctrl", g)
 		}
 	}
@@ -1323,11 +1338,13 @@ func applyShadowConfig(dc *client.DataClient, cc *client.ControlClient,
 	if sc := dc.ShadowScorer(); sc != nil && shadowState.model == model &&
 		shadowState.streamSig == streamSig {
 		sc.SetThreshold(threshold)
+		sc.SetMinFrames(snap.OwwMinFrames)
 		if snap.BargeInEnabled != nil && *snap.BargeInEnabled && spk != nil {
 			sc.SetBargeThreshold(float32(snap.BargeInThreshold), speakerPlaying(spk))
 		} else {
 			sc.SetBargeThreshold(0, nil)
 		}
+		syncReplyTaps(dc, cc, spk, srv, model, threshold, false)
 		if shadowState.mode != mode {
 			shadowState.mode = mode
 			log.Printf("[shadow] mode now %q (%s)", mode, actsOnCrossings(mode))
@@ -1351,6 +1368,7 @@ func applyShadowConfig(dc *client.DataClient, cc *client.ControlClient,
 		shadowState.mode, shadowState.model = mode, model
 		return
 	}
+	sc.SetMinFrames(snap.OwwMinFrames)
 	// Mirror the controller's barge-in behaviour: while the speaker is
 	// streaming its wake bar drops to bargeInThreshold, and a device scoring
 	// against the normal threshold would disagree on every barge-in.
@@ -1361,6 +1379,7 @@ func applyShadowConfig(dc *client.DataClient, cc *client.ControlClient,
 		benchScorer(sc, spk)
 	}
 	dc.SetShadowScorer(sc)
+	syncReplyTaps(dc, cc, spk, srv, model, threshold, true)
 	shadowState.mode, shadowState.model, shadowState.lastErr = mode, model, ""
 	shadowState.streamSig = streamSig
 	bargeNote := "barge-in off"
@@ -1369,6 +1388,55 @@ func applyShadowConfig(dc *client.DataClient, cc *client.ControlClient,
 	}
 	log.Printf("[shadow] on-device wake word scoring (%s, threshold %.2f, %s) — %s",
 		sc.Info(), threshold, bargeNote, actsOnCrossings(mode))
+}
+
+// syncReplyTaps keeps the board's reply taps (MicArray.ReplyTaps) in step
+// with the wake scorer: present while barge-in is on, rebuilt with it, and
+// otherwise given its thresholds in place. A tap's crossing is the stream's:
+// it goes to onWakeCrossing, where a second crossing inside an open session
+// is refused.
+func syncReplyTaps(dc *client.DataClient, cc *client.ControlClient, spk *speaker.PcmSpeaker,
+	srv *server.Server, model string, threshold float32, rebuild bool) {
+	snap := config.Get().Snapshot()
+	n := board.CurrentLayout().Mics.ReplyTaps
+	if n <= 0 || spk == nil || snap.BargeInEnabled == nil || !*snap.BargeInEnabled {
+		if len(dc.TapScorers()) > 0 {
+			dc.SetTapScorers(nil, nil)
+			log.Printf("[taps] off")
+		}
+		return
+	}
+	bar := float32(snap.BargeInThreshold)
+	tune := func(sc *shadow.Scorer) {
+		sc.SetThreshold(threshold)
+		sc.SetMinFrames(snap.OwwMinFrames)
+		// Fed only while a reply plays, so always at the barge bar.
+		sc.SetBargeThreshold(bar, func() bool { return true })
+	}
+	if have := dc.TapScorers(); !rebuild && len(have) == n {
+		for _, sc := range have {
+			tune(sc)
+		}
+		return
+	}
+	var scs []*shadow.Scorer
+	for i := 0; i < n; i++ {
+		sc, err := shadow.Open(model, threshold, func(score, crossed float32, at time.Time) {
+			onWakeCrossing(cc, dc, spk, srv, score, crossed, at)
+		})
+		if err != nil {
+			log.Printf("[taps] scorer %d not started: %v", i, err)
+			for _, s := range scs {
+				s.Close()
+			}
+			dc.SetTapScorers(nil, nil)
+			return
+		}
+		tune(sc)
+		scs = append(scs, sc)
+	}
+	dc.SetTapScorers(scs, func() bool { return spk.VoiceAudible(wakeword.ScoreSpan) })
+	log.Printf("[taps] %d more microphones scored during replies", n)
 }
 
 // replyStillHeard reports whether a voice reply is queued, arriving or still

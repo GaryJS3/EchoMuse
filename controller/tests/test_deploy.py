@@ -1,13 +1,14 @@
 """
-Deployment-shape guards — not logic tests. The controller Dockerfile
-COPYs each module explicitly, so a new em_*.py that works fine on bare
-metal crash-loops the container at import time if the COPY line is
-forgotten (bitten by em_scenes.py 2026-07-10 and em_oww_models.py
-2026-07-19).
+Deployment-shape guards — not logic tests. A module the controller
+Dockerfile does not COPY works fine on bare metal and crash-loops the
+container at import time (bitten by em_scenes.py 2026-07-10 and
+em_oww_models.py 2026-07-19, when each module had its own COPY line; one
+glob has copied them all since #1252).
 """
 
 import _sources
 import ast
+import fnmatch
 import re
 from pathlib import Path
 
@@ -16,9 +17,13 @@ CONTROLLER = Path(__file__).resolve().parents[1]
 
 def test_dockerfile_copies_every_controller_module():
     dockerfile = (CONTROLLER / "Dockerfile").read_text()
-    copied = set(re.findall(r"^COPY\s+(\S+\.py)\s", dockerfile, re.M))
+    # Sources of each COPY into the app directory (globs allowed, one layer for
+    # all modules), never --from stages or directories.
+    patterns = [src for line in re.findall(r"^COPY\s+(?!--)(.+)$", dockerfile, re.M)
+                for src in line.split()[:-1] if src.endswith(".py")]
     modules = {p.name for p in CONTROLLER.glob("em_*.py")} | {"version.py"}
-    missing = sorted(modules - copied)
+    missing = sorted(m for m in modules
+                     if not any(fnmatch.fnmatchcase(m, pat) for pat in patterns))
     assert not missing, (
         f"Dockerfile is missing COPY lines for {missing} — the container "
         f"will crash-loop at import time"
@@ -365,10 +370,7 @@ def test_streamed_playback_waits_for_the_device_not_a_computed_sleep():
     computes to ~0 and the wait disappears while up to ~5.5s is queued in
     audioChanDepth.
     """
-    from pathlib import Path
-    src = (Path(__file__).resolve().parent.parent / "em_controller.py").read_text()
-    fn = src[src.index("async def _run_streaming_post_turn_playback"):]
-    fn = fn[:fn.index("\nasync def ", 1)]
+    fn = _sources.def_source("run_streaming_post_turn_playback")
 
     # Named on the API rather than on a variable: `playback_done` was a single
     # Event on the Device and became a queue of per-playback waiters (#373), so
@@ -393,14 +395,13 @@ def test_send_ms_stays_socket_write_time():
     folds HA's synthesis time in and makes it read exactly like delivery.
     """
     from pathlib import Path
-    src = (Path(__file__).resolve().parent.parent / "em_controller.py").read_text()
+    src = _sources.all_source()
     fn = src[src.index("async def stream_speaker_chunks"):]
     fn = fn[:fn.index("\n    async def ", 1) if "\n    async def " in fn[1:] else len(fn)]
     assert "send_seconds" in fn, \
         "socket-write time must be accumulated around the send calls"
 
-    caller = src[src.index("async def _run_streaming_post_turn_playback"):]
-    caller = caller[:caller.index("\nasync def ", 1)]
+    caller = _sources.def_source("run_streaming_post_turn_playback")
     assert "device.playback_send_ms = send_ms" in caller, \
         "send_ms must come from accumulated write time, not the loop duration"
 
@@ -419,12 +420,11 @@ def test_meter_ring_is_raised_when_audio_starts_not_at_playback_setup():
 
     The spinner must therefore stay up until the meter has something to show.
     """
-    from pathlib import Path
-    src = (Path(__file__).resolve().parent.parent / "em_controller.py").read_text()
+    src = _sources.def_source("run_voice_locked")
     fn = src[src.index("async def post_turn_play_esphome"):]
     fn = fn[:fn.index("\n            # P0-1")]
 
-    assert "_meter_at_playback_start(pcm_chunks" in fn, \
+    assert "em_playback.meter_at_playback_start(pcm_chunks" in fn, \
         "the meter must be gated on the first audio reaching the device"
 
     # A meter send is legitimate inside the nested helpers (_meter_on, and the
@@ -442,10 +442,8 @@ def test_meter_gate_fires_for_responses_shorter_than_the_prime_window():
     threshold — the device starts playing it at EOS instead. Exhaustion must
     fire the callback too, or short answers play with no ring at all.
     """
-    from pathlib import Path
-    src = (Path(__file__).resolve().parent.parent / "em_controller.py").read_text()
-    fn = src[src.index("async def _meter_at_playback_start"):]
-    fn = fn[:fn.index("\nasync def ", 1)]
+    import _sources
+    fn = _sources.def_source("meter_at_playback_start")
 
     body = fn.split("async for")[1]
     assert "if not fired:" in body.rsplit("\n", 4)[-4:][0] or "if not fired" in body, \
@@ -540,42 +538,49 @@ def test_every_db_call_exists():
     assert not missing, f"db.{{{', '.join(missing)}}} is called but em_db.py does not define it"
 
 
-def test_the_wake_word_asset_wizard_step_is_mandatory():
+def test_wake_word_assets_reach_every_new_echo():
     """
-    Wil's call, overriding my "make it skippable": every provisioned device
-    carries the runtime.
+    Every provisioned Echo carries the wake word runtime and models (Wil,
+    2026-07-31): without them it advertises on-device wake word and cannot
+    use it, the "I enabled it and nothing happened" the feature exists to
+    remove.
 
-    The assets are not in the firmware, so a device without them advertises
-    the oww_shadow capability while being unable to use it — the exact "I
-    enabled it and nothing happened" this feature exists to remove. It also
-    auto-runs: a button someone can leave unpressed is not mandatory.
+    The emOS flow delivers them over WiFi, not through TWRP (Wil, 2026-11-15):
+    em_reconcile.on_connect runs em_oww_sync.reconcile the first time the Echo
+    connects, and until the files land it reports `degraded` with the reason.
+    So the emOS wizard has no asset step, and the reconcile must keep one.
+
+    The FireOS flow, reachable only by ?flow=fireos until it is removed, still
+    pushes them itself and must auto-run that step: a button someone can leave
+    unpressed is not mandatory.
     """
     from pathlib import Path
-    jsx = (Path(__file__).resolve().parent.parent / "static" / "dashboard.jsx").read_text()
+    root = Path(__file__).resolve().parent.parent
+    jsx = (root / "static" / "dashboard.jsx").read_text()
 
-    # Checked for BOTH flows. The wizard gained an emOS path whose steps are
-    # numbered differently, and an invariant that only held for the flow that
-    # happens to be second in the file is not an invariant.
-    auto_line = jsx[jsx.index("const autoSteps ="):]
-    auto_line = auto_line[:auto_line.index("\n")]
-    sets = re.findall(r"new Set\(\[([^\]]*)\]\)", auto_line)
-    assert len(sets) == 2, (
-        f"expected an autoSteps set per flow, found {len(sets)} in {auto_line!r}")
-    emos_auto, fireos_auto = [
-        {int(n) for n in re.findall(r"\d+", s)} for s in sets
-    ]
+    emos = jsx[jsx.index("const _EMOS_STEPS = ["):]
+    emos = emos[:emos.index("\n];")]
+    assert "'install_oww'" not in emos, (
+        "the emOS wizard pushes no wake word assets; the on-connect reconcile does")
 
-    for table, auto, flow in (("_WIZARD_STEPS", fireos_auto, "FireOS"),
-                              ("_EMOS_STEPS", emos_auto, "emOS")):
-        steps = jsx[jsx.index(f"const {table} = ["):]
+    rec = (root / "em_reconcile.py").read_text()
+    assert "em_oww_sync.reconcile(device_id, live)" in rec, (
+        "with no wizard step, the on-connect reconcile is what delivers the "
+        "wake word assets to a new Echo")
+
+    if "const _WIZARD_STEPS = [" in jsx:
+        auto_line = jsx[jsx.index("const autoSteps ="):]
+        auto_line = auto_line[:auto_line.index("\n")]
+        sets = re.findall(r"new Set\(\[([^\]]*)\]\)", auto_line)
+        fireos_auto = {int(n) for n in re.findall(r"\b\d+\b", sets[-1])}
+        steps = jsx[jsx.index("const _WIZARD_STEPS = ["):]
         steps = steps[:steps.index("\n];")]
         assert "'install_oww'" in steps, \
-            f"the wake word asset step is missing from the {flow} wizard"
+            "the wake word asset step is missing from the FireOS wizard"
         idx = steps.count("{ id:", 0, steps.index("'install_oww'")) - 1
-        assert idx in auto, (
-            f"{flow} step {idx} (install_oww) must auto-run — a step that "
-            f"needs a click is one a user can skip"
-        )
+        assert idx in fireos_auto, (
+            f"FireOS step {idx} (install_oww) must auto-run — a step that "
+            f"needs a click is one a user can skip")
 
     runner = jsx[jsx.index("async function runInstallOwwAssets"):]
     runner = runner[:runner.index("\n  async function ", 1)]
@@ -683,8 +688,7 @@ def test_every_deliberate_cancel_also_flushes_the_speaker():
     in one of three places), and fixing them one at a time is how the second
     one survived the first.
     """
-    from pathlib import Path
-    src = (Path(__file__).resolve().parent.parent / "em_controller.py").read_text()
+    src = _sources.all_source()
 
     # Each deliberate cancel site, identified by its log line / guard, paired
     # with how far to look for the flush that must accompany it.
@@ -795,7 +799,7 @@ def test_data_reconnect_grace_is_per_stream_not_per_frame():
     is why the shape is pinned rather than the constant.
     """
     from pathlib import Path
-    src = (Path(__file__).resolve().parent.parent / "em_controller.py").read_text()
+    src = _sources.all_source()
 
     fn = src[src.index("    async def send_data(self, data: bytes):"):]
     fn = fn[:fn.index("\n    async def ", 1)]
@@ -946,6 +950,24 @@ def test_firmware_transfer_is_verified_by_md5_not_by_an_exit_status():
     assert "require_verify=True" in call, (
         "firmware is the payload where an unverifiable transfer must fail "
         "rather than proceed — it is the one we are about to boot"
+    )
+
+
+def test_the_firmware_upload_leaves_the_event_loop():
+    """One upload stalled the loop for the base64 encode and again for the send.
+
+    The encode and the md5 are CPU on the whole binary, so they run in the
+    executor. The heredoc send yields, because websockets' send does not
+    while the buffer has room. Serialising uploads does not cover this: the
+    stall was a single device.
+    """
+    fn = _sources.def_source("stream_file")
+    assert "run_in_executor(None, _b64_lines, data)" in fn
+    assert "_send_b64_lines" in fn
+    md5 = fn.index("hashlib.md5(data).hexdigest()")
+    window = fn[max(0, md5 - 180):md5]
+    assert "run_in_executor" in window, (
+        "the md5 of a firmware binary has to run off the event loop"
     )
 
 
@@ -1301,6 +1323,11 @@ FIXED_IN_THE_ADDON = {
     # dashboard to that port, so any other value leaves ingress with nothing
     # to forward to.
     "API_PORT": "must equal config.yaml's ingress_port or ingress breaks",
+    # Home Assistant ingress is how the add-on signs people in: Supervisor has
+    # already authenticated them. OpenID Connect is for the standalone
+    # container, which has only local passwords otherwise, and it has not been
+    # exercised under the add-on.
+    "OIDC_ISSUER": "the add-on signs in through HA ingress; SSO is container-only",
 }
 
 
@@ -1658,7 +1685,7 @@ def test_an_announcement_clears_the_cancel_flag_before_playing():
     # The literal calls, not the prose: this function's comments name
     # _run_post_turn_playback before either call happens.
     clear = body.find("_d.cancel_event.clear()")
-    play = body.find("await _run_post_turn_playback(")
+    play = body.find("await em_playback.run_post_turn_playback(")
     assert clear != -1, (
         "an announcement no longer clears cancel_event — a cancelled turn "
         "will silently kill every announcement that follows it"
@@ -1684,7 +1711,7 @@ def test_an_announcement_reports_whether_it_actually_played():
 
 def test_the_speaking_flag_and_its_dashboard_push_cannot_drift():
     """
-    The dashboard renders `speaking` above `thinking` and _push_device_state
+    The dashboard renders `speaking` above `thinking` and push_device_state
     has always carried it — but nothing pushed the transition. The only pushes
     were at listening, thinking and turn end, so a turn read
     listening -> thinking -> idle and never showed Speaking at all. It appeared
@@ -1694,12 +1721,12 @@ def test_the_speaking_flag_and_its_dashboard_push_cannot_drift():
     Setting the flag and telling anyone about it are now one operation, so a
     third streaming path cannot reintroduce the gap by doing only the first.
     """
-    src = (CONTROLLER / "em_controller.py").read_text()
+    src = _sources.all_source()
 
     setter = re.search(r"async def _set_speaking\(.*?\n(?=    async def |    def )",
                        src, re.S)
     assert setter, "_set_speaking not found"
-    assert "_push_device_state(self)" in setter.group(0), (
+    assert "push_device_state(self)" in setter.group(0), (
         "the setter must push — that is the whole reason it exists"
     )
 
@@ -1725,7 +1752,7 @@ def test_speaking_clears_on_device_confirmation_not_on_the_socket_write():
     The playback functions wait on the device's playback_stats; they are the
     only things that know the speaker has stopped.
     """
-    src = (CONTROLLER / "em_controller.py").read_text()
+    src = _sources.all_source()
 
     for fn_name in ("stream_speaker", "stream_speaker_chunks"):
         fn = re.search(rf"async def {fn_name}\(.*?\n(?=    async def |    def )",
@@ -1736,7 +1763,7 @@ def test_speaking_clears_on_device_confirmation_not_on_the_socket_write():
             f"when the audio does"
         )
 
-    for fn_name in ("_run_post_turn_playback", "_run_streaming_post_turn_playback"):
+    for fn_name in ("run_post_turn_playback", "run_streaming_post_turn_playback"):
         fn = _sources.def_source(fn_name)
         assert "_set_speaking(False)" in fn, (
             f"{fn_name} waits for the device's playback_stats and must be what "
@@ -1750,7 +1777,7 @@ def test_speaking_and_thinking_are_mutually_exclusive():
     stale `thinking` is invisible until speaking clears — and then the tile
     reads as if the device started thinking again mid-response.
     """
-    src = (CONTROLLER / "em_controller.py").read_text()
+    src = _sources.all_source()
     setter = re.search(r"async def _set_speaking\(.*?\n(?=    async def |    def )",
                        src, re.S).group(0)
     assert "self.thinking = False" in setter, (
@@ -1766,11 +1793,11 @@ def test_the_speaking_push_cannot_fail_a_speaker_stream():
     not take the stream down with it — turn end pushes the same state moments
     later. The flag assignment is synchronous and happens either way.
     """
-    src = (CONTROLLER / "em_controller.py").read_text()
+    src = _sources.all_source()
     setter = re.search(r"async def _set_speaking\(.*?\n(?=    async def |    def )",
                        src, re.S).group(0)
     assign = setter.find("self.speaking = value")
-    push = setter.find("_push_device_state(self)")
+    push = setter.find("push_device_state(self)")
     assert assign < push, "the flag must be set before the push is attempted"
     assert "except BaseException" in setter, (
         "a bare `except Exception` does not catch the CancelledError this sees "
@@ -1795,26 +1822,24 @@ def test_the_wake_listener_is_started_through_its_supervisor():
     that the call site goes through the supervisor, and nothing else enforces
     that.
     """
-    src = (CONTROLLER / "em_controller.py").read_text()
+    src = _sources.all_source()
     # The supervisor's OWN create_task is the one legitimate use, so check
     # everywhere else. Splitting on the def keeps this honest if the helper
     # moves.
-    start = src.index("def _supervise_wake_listener")
+    start = src.index("def supervise_wake_listener")
     end = src.index("async def wake_word_listener")
     outside = src[:start] + src[end:]
     assert "create_task(wake_word_listener(" not in outside, (
         "wake_word_listener started with a bare create_task outside its "
         "supervisor — an exception would end it silently and nothing would "
-        "restart it. Use _supervise_wake_listener()."
+        "restart it. Use em_wake_listen.supervise_wake_listener()."
     )
-    assert "_supervise_wake_listener(device)" in outside
+    assert "em_wake_listen.supervise_wake_listener(device)" in outside
 
 
 def test_the_supervisor_attaches_a_done_callback():
     """Without one the task ends and no code ever learns that it did."""
-    src = (CONTROLLER / "em_controller.py").read_text()
-    body = src[src.index("def _supervise_wake_listener"):]
-    body = body[:body.index("async def wake_word_listener")]
+    body = _sources.def_source("supervise_wake_listener")
     assert "add_done_callback" in body
     # A restart that ignores cancellation would fight ordinary teardown.
     assert "cancelled()" in body
@@ -1842,7 +1867,7 @@ def test_a_stuck_pause_can_be_recovered():
     turn is legitimate — the spinner TTL alone runs to 135s — and only the
     combination is impossible.
     """
-    src = (CONTROLLER / "em_controller.py").read_text()
+    src = (CONTROLLER / "em_wake_listen.py").read_text()
     assert "OWW_PAUSE_STUCK_S" in src
     assert "oww_paused_since" in src
     stuck = src[src.index("oww_paused stuck for") - 2000:
@@ -1926,8 +1951,7 @@ def test_a_dropped_turn_surfaces_its_outcome_to_the_ring():
     it; a turn that never started has to as well, or the cleanup finds None
     and blacks the ring with no signal at all.
     """
-    src = (CONTROLLER / "em_esphome.py").read_text()
-    fn  = _fn_body(src, "_record_dropped_turn")
+    fn  = _sources.def_source("em_turn_record.record_dropped_turn")
     assert "device.last_turn_outcome" in fn, (
         "a turn dropped for no HA must tell the ring cleanup why, or the "
         "user gets a ring that flashes and clears"
@@ -1947,10 +1971,10 @@ def test_a_device_with_no_ha_stands_down_before_it_can_claim():
     ordering is the whole guard: a check placed after the claim would leave
     the claim taken.
     """
-    src = (CONTROLLER / "em_controller.py").read_text()
+    src = (CONTROLLER / "em_wake_listen.py").read_text()
     body = src[src.index("async def wake_word_listener"):]
     serves = body.index("can_serve_turn")
-    claim  = body.index("await _claim_wake(")
+    claim  = body.index("await em_wake_claim.claim_wake(")
     assert serves < claim, (
         "the capability check must come BEFORE the arbitration claim — "
         "after it, the unlinked device has already taken the window"
@@ -1966,7 +1990,7 @@ def test_the_button_path_stands_down_the_same_way():
     The button is what someone reaches for when the wake word appeared to do
     nothing, so answering it with silence is the worst version of this bug.
     """
-    src = (CONTROLLER / "em_controller.py").read_text()
+    src = _sources.all_source()
     assert src.count("voice_backend.can_serve_turn") >= 2, (
         "both the wake path and the button path must ask; a turn that cannot "
         "reach HA should never hold the voice lock"
@@ -1980,11 +2004,11 @@ def test_the_no_ha_cue_does_not_depend_on_another_device_losing():
     when no other Echo took the utterance would make it disappear exactly on
     the multi-device fleets where the confusion is worst.
     """
-    src = (CONTROLLER / "em_controller.py").read_text()
+    src = (CONTROLLER / "em_wake_listen.py").read_text()
     body = src[src.index("async def wake_word_listener"):]
     stand = body.index("if not serves:")
     tail  = body[stand:stand + 2000]
-    assert "_leds_turn_end(device)" in tail, "no cue on the stand-down path"
+    assert "em_leds.leds_turn_end(device)" in tail, "no cue on the stand-down path"
     assert "record_dropped_wake" in tail, (
         "the wake must still reach the activity history, or an HA outage is "
         "indistinguishable from a device that heard nothing"
@@ -2001,7 +2025,7 @@ def test_a_barge_that_stands_down_for_no_ha_leaves_the_same_trace_as_a_wake():
 
     The record and the cue are NOT written where the barge fires. That block
     runs before anything can unwind the turn, so the interrupted turn's own
-    `_persist_turn` overwrites `last_turn_outcome` with "barged" before the
+    `em_turn_record.persist_turn` overwrites `last_turn_outcome` with "barged" before the
     ring reads it, and clearing `barge_detected` there skips the turn loop's
     ceded branch — leaving `barge_ceded` and `cancel_event` set into the next
     turn. So the watcher only CARRIES the reason across, and the loop's ceded
@@ -2011,9 +2035,8 @@ def test_a_barge_that_stands_down_for_no_ha_leaves_the_same_trace_as_a_wake():
     decision itself is already covered by `em_barge.cede` — what is not
     covered is whether the watcher acts on it, and where.
     """
-    src = (CONTROLLER / "em_controller.py").read_text()
-    for name in ("_barge_watcher", "_private_barge"):
-        fn = _fn_body(src, name)
+    for name in ("barge_watcher", "_private_barge"):
+        fn = _sources.def_source(name)
         assert "em_barge.cede(" in fn, f"{name} must use the shared decision"
         assert "(not serves) or won_by !=" not in fn, (
             f"{name} has the decision inlined again — two copies of a "
@@ -2030,7 +2053,7 @@ def test_a_barge_that_stands_down_for_no_ha_leaves_the_same_trace_as_a_wake():
         )
         assert "record_dropped_wake" not in no_ha, (
             f"{name}: recorded here, the row is overwritten by the interrupted "
-            f"turn's _persist_turn before _leds_turn_end can read it"
+            f"turn's em_turn_record.persist_turn before _leds_turn_end can read it"
         )
         assert "device.barge_detected = False" not in no_ha, (
             f"{name}: clearing this skips the ceded branch, so barge_ceded and "
@@ -2045,7 +2068,7 @@ def test_every_outcome_cue_names_a_scene_key_that_exists():
     that is already the unusual one.
     """
     import em_scenes
-    src = (CONTROLLER / "em_controller.py").read_text()
+    src = (CONTROLLER / "em_leds.py").read_text()
     block = src[src.index("_OUTCOME_ANIM = {"):]
     block = block[:block.index("\n}")]
     keys = re.findall(r':\s*"(\w+_anim)"', block)
@@ -2162,11 +2185,13 @@ def test_ble_adverts_leave_the_control_plane_only_when_negotiated():
     unannounced loses every advertisement with no error at either end.
     """
     src = (CONTROLLER / "em_controller.py").read_text()
+    wire = (CONTROLLER / "em_wire.py").read_text()
 
-    assert "BLE_ADVERTS_TYPE" in src, "the data-plane frame code must be named"
+    assert "em_wire.BLE_ADVERTS_TYPE" in _sources.def_source("handle_data"), \
+        "the data-plane frame code must be named"
     # Double-quoted: the prose around it uses backticks, so this matches the
     # announcement itself rather than the comment explaining it.
-    assert '"ble_adverts_data"' in src, (
+    assert '"ble_adverts_data"' in wire, (
         "the controller must announce the feature, or no device will ever "
         "use the data plane"
     )
@@ -2175,15 +2200,15 @@ def test_ble_adverts_leave_the_control_plane_only_when_negotiated():
     # the field itself is gone.
     ack = re.search(r"send_control\(\{[^}]*\"type\": \"ack\"[^}]*\}", src, re.S)
     assert ack, "could not find the ack send_control call — did it move?"
-    assert "CONTROLLER_FEATURES" in ack.group(0), (
+    assert "em_wire.CONTROLLER_FEATURES" in ack.group(0), (
         "the ack must carry the controller's feature list"
     )
 
     # The advert branch must precede the mic guards, which would otherwise
     # drop a 0x06 frame on the mic header-length test and lose it silently.
-    handler = src[src.index("async def handle_data"):]
-    ble = handler.index("BLE_ADVERTS_TYPE")
-    mic = handler.index("!= MIC_FRAME_TYPE")
+    handler = _sources.def_source("handle_data")
+    ble = handler.index("em_wire.BLE_ADVERTS_TYPE")
+    mic = handler.index("!= em_wire.MIC_FRAME_TYPE")
     assert ble < mic, (
         "the BLE frame branch must come before the mic-frame guards, or the "
         "frame is dropped by a length check written for PCM"
@@ -2218,18 +2243,16 @@ def test_a_barge_in_is_arbitrated_like_any_other_wake():
     `window_s` (300-700ms), not held until `release()`, so it expired seconds
     before anyone talked over the answer.
     """
-    src  = (CONTROLLER / "em_controller.py").read_text()
-    body = src[src.index("async def _barge_watcher"):]
-    body = body[:body.index("\nasync def ", 1)]
+    body = _sources.def_source("barge_watcher")
 
-    assert "await _claim_wake(" in body, (
+    assert "await em_wake_claim.claim_wake(" in body, (
         "the barge watcher must arbitrate — without it a second Echo answers "
         "the same interrupting utterance"
     )
     # Same ordering rule as the wake path: a device that cannot finish a turn
     # must not take the window first.
     serves = body.index("can_serve_turn")
-    claim  = body.index("await _claim_wake(")
+    claim  = body.index("await em_wake_claim.claim_wake(")
     assert serves < claim, (
         "can_serve_turn must precede the claim, or an unlinked device takes "
         "the window and then dies no_ha"
@@ -2244,7 +2267,7 @@ def test_a_ceded_barge_still_stops_playback_but_takes_no_turn():
 
     Folding them into one flag is how both devices answered.
     """
-    src = (CONTROLLER / "em_controller.py").read_text()
+    src = _sources.def_source("run_voice_locked")
     assert "barge_ceded" in src, "the ceded case needs its own flag"
 
     # The ceded branch must be tested BEFORE the branch that starts the
@@ -2271,12 +2294,12 @@ def test_the_no_ha_barge_records_where_nothing_overwrites_it():
     before the ring reads it. The branch also has to clear `barge_detected`
     first, because `_leds_turn_end` suppresses its own cue while it is set.
     """
-    src = (CONTROLLER / "em_controller.py").read_text()
+    src = _sources.def_source("run_voice_locked")
     ceded = src.index("device.barge_detected and device.barge_ceded")
     start = src.index("Barge-in: starting interrupting turn")
     branch = src[ceded:start]
     for call in ("leds_listening(device)", "record_dropped_wake(",
-                 "_leds_turn_end(device)"):
+                 "em_leds.leds_turn_end(device)"):
         assert call in branch, f"the no-HA stand-down needs {call}"
     assert branch.index("device.barge_detected = False") < \
            branch.index("record_dropped_wake("), (
@@ -2517,7 +2540,7 @@ def test_the_emos_flow_drops_every_android_only_step():
                  "disable_alexa", "debloat"):
         assert gone not in ids, (
             f"'{gone}' is an Android-only step and must not be in the emOS flow")
-    assert len(ids) == 9, f"the emOS flow is nine steps, found {len(ids)}: {ids}"
+    assert len(ids) == 8, f"the emOS flow is eight steps, found {len(ids)}: {ids}"
 
 
 def test_the_emos_flow_escrows_before_it_flashes():
@@ -2532,7 +2555,6 @@ def test_the_emos_flow_escrows_before_it_flashes():
     # And the install lands on /data before the partition write, which is what
     # lets it survive the flash.
     assert ids.index("install_em") < ids.index("flash_emos")
-    assert ids.index("install_oww") < ids.index("flash_emos")
 
 
 def test_the_fireos_flow_escrows_before_it_patches():
@@ -2556,7 +2578,7 @@ def test_the_fireos_flow_escrows_before_it_patches():
         assert at < writes[0], f"{marker} must come before the partition write"
 
     # And the restore is offered on the TWRP steps that follow the escrow.
-    assert "(isEmos ? (step === 6 || step === 7) : (step >= 2 && step <= 4))" in src, (
+    assert "(isEmos ? (step === _E.flash_emos || step === _E.reboot_watch) : (step >= 2 && step <= 4))" in src, (
         "the FireOS flow must offer the restore on a failed TWRP step")
 
 
@@ -2902,16 +2924,16 @@ def test_the_emos_release_workflow_asserts_what_it_publishes():
     assert "32-bit LSB executable, ARM" in wf, \
         "the release must assert init32 is a 32-bit ARM binary"
     assert "statically linked" in wf, "the release must assert the inits are static"
-    # All four off-target checks run against the source being published. Each
-    # one drives a parser or an invariant whose failure is silent on hardware.
+    # The off-target checks run against the source being published. Each one
+    # drives a parser or an invariant whose failure is silent on hardware.
     for check in ("ringsim --check", "pwcheck", "tmoutcheck", "wpacheck",
-                  "cmdlinecheck"):
+                  "cmdlinecheck", "dnscheck", "wifiundocheck", "dhcpcheck"):
         assert check in wf, f"the release must run {check}"
     # The bundle is what carries everything but the compat init, so a release
     # that skipped building it would publish an empty-handed payload.
     assert "make-payload-bundle.py" in wf, \
         "the release must build the payload bundle"
-    for f in ("init32", "wpa_supplicant", "wpa_cli", "em-wifi"):
+    for f in ("init32", "wpa_supplicant", "wpa_cli", "em-wifi", "e2/e2fsck"):
         assert f in wf, f"{f} must go into the bundle"
 
     published = set()
@@ -2932,19 +2954,23 @@ def test_the_emos_release_workflow_asserts_what_it_publishes():
     # tarball and the licence text are published beside it — a link to busybox.net
     # would leave compliance depending on a third party's server. Dropping either
     # ships GPL-2.0 object code with no source, which is why they are pinned here
-    # rather than left to the release step.
+    # rather than left to the release step. The two e2fsprogs-* assets are the
+    # same obligation for e2fsck (GPL-2.0; NOTICE is e2fsprogs' licence text).
     #
     # A BOOT IMAGE MUST NEVER APPEAR. It carries the device's own kernel and
     # DTBs, so publishing one would redistribute Amazon's code — the image is
     # assembled on the user's side from the partition they read off their device.
     assert published == {"emos/build/init", "emos/build/emos-payload.zip",
                          "emos/build/bb/busybox-*.tar.bz2",
-                         "emos/build/bb/busybox-LICENSE"}, (
+                         "emos/build/bb/busybox-LICENSE",
+                         "emos/build/e2/e2fsprogs-*.tar.gz",
+                         "emos/build/e2/e2fsprogs-NOTICE"}, (
         f"the published set changed — got {sorted(published)}. Everything here "
         f"must be redistributable by us, and a boot image must never be among "
         f"it. The loose `init` is not redundant: _fetch_latest_emos_release "
         f"matches it by exact name, so dropping it strands every fielded "
-        f"controller. The busybox source and licence are a GPL-2.0 obligation.")
+        f"controller. The busybox and e2fsprogs sources and licences are a "
+        f"GPL-2.0 obligation.")
     assert not any(".img" in f or "boot" in f.rsplit("/", 1)[-1]
                    for f in published), (
         "an image or boot partition must never be a release asset — it carries "
@@ -3256,3 +3282,28 @@ def test_the_image_keeps_its_data_on_the_mounted_directory():
         assert ":/app/data" in (root / compose).read_text(), compose
     # The add-on keeps its own path, which has to win over the image's.
     assert 'DB_PATH: "/data/echomuse.db"' in (root / "config.yaml").read_text()
+
+
+def test_every_emos_panel_button_runs_its_own_step_by_id():
+    """
+    #1183 dropped the wake word step and moved the emOS runner and panel
+    conditions to ids, but left the panel BUTTONS on their old numbers. On
+    41C8 (2026-11-15) "Flash emOS" ran Reboot and Watch, so nothing was
+    flashed, and Configure WiFi's Connect named a step that no longer existed
+    and hung. Each emOS panel's buttons must run that panel's step, by id.
+    """
+    from pathlib import Path
+    jsx = (Path(__file__).resolve().parent.parent / "static" / "dashboard.jsx").read_text()
+    marks = list(re.finditer(
+        r"\{(?:!isEmos && step === \d+|isEmos && step === _E\.(\w+)|\(isEmos \?)", jsx))
+    assert marks, "no wizard panels found; update this test"
+    emos = [(m, marks[i + 1].start() if i + 1 < len(marks) else len(jsx))
+            for i, m in enumerate(marks) if m.group(1)]
+    assert len(emos) >= 5, f"expected the emOS panels, found {[m.group(1) for m, _ in emos]}"
+    for m, end in emos:
+        region = jsx[m.start():end]
+        args = re.findall(r"runStep\(([^,)]*)", region)
+        for a in args:
+            assert a.strip() == f"_E.{m.group(1)}", (
+                f"a button in the {m.group(1)} panel runs runStep({a}); it must "
+                f"run its own step, by id")

@@ -5,7 +5,7 @@ language.
 
 ## Where settings live
 
-- **Fleet config** (gear icon → Fleet Config): the defaults every device
+- **Fleet config** (gear icon → Config): the defaults every device
   uses.
 - **Per-device config** (device page → Config tab): each section carries its
   own **Fleet / Device** switch in its header.
@@ -22,7 +22,7 @@ settings and froze them against fleet changes permanently.
 
 A section showing *Fleet* is displayed read-only rather than hidden, so you
 can always see what it is inheriting. The banner at the top of the tab
-summarises — `Fleet`, or `Local override (2 of 6)` with the sections named —
+summarises — `Fleet`, or `Local override (2 of 7)` with the sections named —
 and **Revert all to fleet** puts everything back.
 
 Flipping a section back to *Fleet* **discards** the values it was holding.
@@ -222,10 +222,16 @@ longer includes a stretch that only distorted. Nothing changed about how
 loud it actually is. If you have an automation with a volume threshold in
 it, check that threshold.
 
-The physical buttons step about 4dB per press across the audible range,
-rather than spending presses near the bottom of a scale where nothing is
-audible — silencing the device is the mute button's job. The cyan ring
-spans that same range, so a press always moves it.
+The physical buttons step 1dB per press across the audible range, 35
+presses from barely audible to full, rather than spending presses near the
+bottom of a scale where nothing is audible — silencing the device is the mute
+button's job. The cyan ring spans that same range in 36 states, three
+brightnesses for each of its 12 lights, so every press moves it by one.
+
+Home Assistant's percentage covers the same range: 0% is silent, 1% is the
+quietest button step and 100% the loudest, and every percentage lands on a
+button step, so a volume set from Home Assistant shows the same ring as the
+presses that reach it. Music Assistant over Sendspin uses the same scale.
 
 **Volume button sound** plays a short, low beep with a quick decay at the newly
 selected volume when you change it with the Dot's physical buttons while the
@@ -255,8 +261,10 @@ household still talks to real Alexas, don't pick Alexa).
 
 Want your own word? Train a model with `oww_forge/` (see its README), then
 use the **+ Custom model** tile to upload the `.onnx` — it's stored in the
-controller's data volume, appears as a tile next to the stock words, and
-takes effect immediately on selection. The `×` on an unselected custom tile
+controller's data volume and appears as a tile next to the stock words.
+Choosing any tile, stock or custom, changes nothing until you press **Save &
+push to fleet** (Fleet Config) or **Push config** (an Echo's own settings).
+The `×` on an unselected custom tile
 deletes it. The upload is checked first: a file that could not run as
 a wake word model is refused with the reason. That shows the model can run;
 whether it hears its word is for you to test by saying it.
@@ -279,8 +287,8 @@ Home Assistant only reads a satellite's wake word configuration when it
 connects, so the controller drops and remakes that connection to make the new
 name show up. It takes a few milliseconds, but during it **every entity for
 that device goes unavailable and comes straight back** — the voice assistant,
-the media player, the action button, the ambient light sensor and the
-Microphone Muted sensor.
+the media player, the action button, the ambient light and temperature
+sensors and the Microphone Muted sensor.
 
 That matters if you have an automation using a **state trigger** on any of
 them: coming back online is a state change, and the automation will fire. The
@@ -340,10 +348,13 @@ The confidence bar the recogniser must clear.
 - Toward **Eager**: catches you more reliably, but expect the occasional
   ghost activation.
 
-**How to tune it**: the Status tab counts **near-misses** — moments where the
-score came close but didn't trigger. If you're being ignored and see
-near-misses climbing, move one step toward Eager. If it wakes up when nobody
-spoke, move toward Precise.
+**How to tune it**: if you're being ignored, move one step toward Eager. If
+it wakes up when nobody spoke, hover over that turn on the Activity tab: the
+detail line shows its score against the threshold, and a score just over it
+means one step toward Precise should stop it. With wake word detection on the
+controller, the Activity tab also counts **near-misses** (moments where the
+score came close but didn't trigger); an Echo listening on its own shows
+`—` there, because the controller scores nothing from it.
 
 ### Barge-in
 Lets the wake word **interrupt the assistant mid-turn** — say the wake word
@@ -365,7 +376,9 @@ short replies and it did not survive long ones: asking for a story, the
 assistant's own narration scored up to 0.18 and interrupted itself
 mid-sentence. Continuous speech simply offers more chances to briefly sound
 like a wake word. Two consecutive detections are now required as well, which
-is what makes a single stray frame harmless.
+is what makes a single stray frame harmless. One detection at the normal wake
+threshold still counts on its own: under the echo a real wake word often
+reaches it for a single frame, and the reply alone does not.
 
 If a response ever cuts itself off, raise this. If interrupting stops working,
 lower it — but check whether AEC is on first, since that is the more common
@@ -415,10 +428,12 @@ Where the wake word is heard. Set per Echo; two choices.
 
 ### Wake-word sample capture
 For collecting examples to improve a custom wake model, enable **Save
-wake-word samples** under Config → Wake word. The controller keeps a short
+wake-word samples** under Config → Wake word. It works only with **Wake word
+detection** set to **On the controller**. The controller keeps a short
 in-memory audio buffer and saves a clip when its score reaches **Minimum
-sample score**, plus every actual wake trigger. In **Both (compare)** mode it
-also saves crossings reported by the Echo. A clip includes audio before and
+sample score**, plus every actual wake trigger. In the developer diagnostic
+mode (shown as **Diagnostic (streams)**) it also saves crossings reported by
+the Echo. A clip includes audio before and
 after the score peak; it does not continuously write room audio to disk.
 
 Review clips in the device's Activity panel. Label each as **Wake word**,
@@ -426,7 +441,7 @@ Review clips in the device's Activity panel. Label each as **Wake word**,
 negative examples; it does not train or change the model automatically.
 Labeling also copies the clip into a permanent, uncapped store on disk,
 organised by label, alongside its score and model as a small metadata
-file — so a clip worth keeping survives the 50-per-device limit below rather
+file — so a clip worth keeping survives the per-device limit below rather
 than eventually being pruned with everything else. Capture is off by default,
 and clips are admin-only because they may contain ordinary speech. A phrase
 that scores below the chosen minimum on both detectors will not be captured.
@@ -434,17 +449,17 @@ that scores below the chosen minimum on both detectors will not be captured.
 Both the reviewable clips and the labeled archive are plain WAV files on
 disk, in `data/recordings/wake_samples/` and
 `data/recordings/wake_samples_archive/<label>/` respectively — never
-uploaded anywhere. The controller retains at most **50 clips per Echo** in
-the first folder, oldest pruned automatically; the second has no limit and
+uploaded anywhere. The controller retains **50 clips per Echo** in the first
+folder, oldest pruned automatically (on Early Access, **Clips kept per
+device** sets it, from 10 to 500); the second has no limit and
 nothing removes from it. Turning capture off stops new clips immediately but
 leaves existing ones, reviewable or archived, exactly where they are.
 
 Under the setting, a line says what the Echo is actually doing right now,
 from its own report rather than from the setting: listening privately,
 streaming, or **button only** with the reason. The home screen has one line
-for the whole fleet — for example *1 of 3 connected Echoes streams audio
-continuously*. The full rules, including exactly when audio leaves an Echo,
-are in [listening.md](listening.md).
+for the whole fleet — for example *1 of 3 Echoes streams all the time*. The
+full rules, including exactly when audio leaves an Echo, are in [listening.md](listening.md).
 
 
 Things to know about **On this Echo**:
@@ -672,7 +687,7 @@ the mute silences speech, not the button.
 
 ### Make the tap an event instead
 
-**Tap fires an event** (`buttonSingleTapEvent`) — turns a tap into a Home
+**Tap sends an event** (`buttonSingleTapEvent`) — turns a tap into a Home
 Assistant event rather than the start of a conversation, so you can bind it to
 anything you like. With it on, the device no longer starts a voice turn from
 the button at all; the wake word is untouched, and a hold still fires `long`.
@@ -797,7 +812,7 @@ Diagnostics live on the device's **Status tab** (Bluetooth proxy panel):
 scanner state, advertisements seen, nearby device count, and whether Home
 Assistant is connected and receiving.
 
-## 07 — Sendspin (Early Access)
+## 07 — Sendspin
 
 **Sendspin player** makes the Echo a [Sendspin](https://github.com/Sendspin/spec)
 player, so Music Assistant can put it in a group with other speakers and play
@@ -886,7 +901,7 @@ that must never reach another controller:
 ```json
 {
   "endpoints": [
-    {"host": "10.20.40.110", "port": 8767, "tls_port": 8770},
+    {"host": "192.0.2.10", "port": 8767, "tls_port": 8770},
     {"host": "controller.example.internal", "port": 8767, "tls_port": 8770}
   ],
   "mdns": false
@@ -916,8 +931,53 @@ These are set once, on the server, and need a controller restart to change:
 | `REQUIRE_DEVICE_TLS` | Set to `1` **only after every device shows "wss (TLS)"** on its Status tab — from then on the controller rejects unencrypted or tokenless device connections. |
 | `EM_EXTRA_CA_CERT` | Path to a PEM CA certificate to trust — needed if Home Assistant, or a media server you stream from, is served over HTTPS with your own internal certificate authority. See below. |
 | `EM_TTS_WAIT_TIMEOUT` | Seconds to wait for Home Assistant's reply to begin before giving up on the turn — default 30, at most 120. Raise it if your conversation agent uses tools and needs longer. The add-on has the same setting as **Reply wait (seconds)**. |
+| `EM_OWW_RUNTIME_DIR` | Run from source only: the folder holding the ARM ONNX Runtime and models the controller installs on each Echo for on-device wake word. The image keeps them in `/app/models/oww_runtime`, which a source install does not have. Not used by the image or the add-on. |
 
 See `.env.example` for the complete list with comments.
+
+### Single sign-on (OpenID Connect)
+
+The dashboard can sign people in through an OpenID Connect provider such as
+Authentik, Keycloak or Authelia, instead of (or alongside) its own
+passwords. Roles follow group membership at the provider, and an account is
+created the first time someone signs in.
+
+Set these on the controller, and restart it:
+
+| Setting | What it is |
+|---|---|
+| `OIDC_ISSUER` | The provider's issuer URL, which has a `/.well-known/openid-configuration` beneath it. Must be `https` (plain `http` only for `localhost`). Setting it turns single sign-on on. |
+| `OIDC_CLIENT_ID` / `OIDC_CLIENT_SECRET` | The client you registered for EchoMuse. Register it as a confidential client using the authorization-code flow. |
+| `OIDC_REDIRECT_URI` | `https://<where you open the dashboard>/api/auth/oidc/callback`. Register exactly this at the provider. |
+| `OIDC_ADMIN_GROUPS` | Comma-separated group names whose members become **admin**. |
+| `OIDC_READONLY_GROUPS` | Comma-separated group names whose members become **read-only**. |
+| `OIDC_GROUPS_CLAIM` | The ID token claim that lists a person's groups. Default `groups`. |
+| `OIDC_SCOPES` | Default `openid profile email groups`. |
+| `OIDC_PASSWORD_LOGIN` | `false` removes the password form and refuses password sign-in. Default `true`. |
+| `OIDC_SESSION_HOURS` | How long a single sign-on session lasts. Default 12. A change to someone's groups takes effect when their session next signs in, so this is the longest a removed person keeps access. |
+| `OIDC_BUTTON_LABEL` | The text on the sign-in button. Default "Sign in with SSO". |
+
+What to know before turning it on:
+
+- **A person in none of the listed groups cannot sign in.** There is no
+  default role. Removing someone from the group at the provider is how you
+  remove their access.
+- **An admin group wins** over a read-only group when someone is in both.
+- **The role is set by the provider at every sign-in.** It cannot be edited
+  on the Users tab for these accounts, which are marked "SSO".
+- **Accounts are tied to the provider's stable user id**, not the name, so a
+  rename at the provider does not create a second account.
+- **Keep a local admin.** Leave `OIDC_PASSWORD_LOGIN` on, or at least keep one
+  password account, until you have signed in by single sign-on and seen it
+  work. If the provider is down, that account is the way back in, but only
+  while `OIDC_PASSWORD_LOGIN` is on. With it `false`, the way back is to
+  unset it (or `OIDC_ISSUER`) and restart the controller.
+- **Start sign-in from the address in `OIDC_REDIRECT_URI`.** The browser is
+  sent back to exactly that host, and the cookie that ties the return trip to
+  the sign-in belongs to the host you started from. Starting from a different
+  address (the controller's bare LAN IP, say) ends in "That sign-in expired".
+- A half-set configuration is logged and ignored, so a typo leaves you with
+  the password form rather than locked out.
 
 ### Encrypted device link
 
@@ -925,8 +985,10 @@ The controller generates its own certificate authority on first start
 (stored in `tls/` next to the database) and listens for encrypted device
 connections alongside the plain ones. Each device gets two credentials —
 the CA certificate and a private token — installed automatically by the
-provisioning wizard, or pushed to an existing device with the **Secure
-link** button on its Status tab. A device with credentials connects
+provisioning wizard, or given to an existing device by pairing: hold its
+action button for 7 seconds (5 on firmware before v2.19.0), then press
+**Approve pairing** on its Status tab (**Pair** there, on firmware too old to
+ask). A device with credentials connects
 encrypted from its next reconnect; the Status tab's **Link** row shows
 which mode each device is using. Once the whole fleet shows `wss (TLS)`,
 set `REQUIRE_DEVICE_TLS=1` to lock out unencrypted connections entirely.

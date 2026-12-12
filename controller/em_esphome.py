@@ -71,7 +71,7 @@ import os
 import socket
 import time
 import uuid
-from typing import TYPE_CHECKING, Optional
+from typing import AsyncIterator, TYPE_CHECKING, Optional
 
 import numpy as np
 
@@ -89,11 +89,14 @@ import em_recordings
 import em_runbarrier
 import em_earlytts
 import em_speechgate
+import em_wav
 import em_oww_models
 import em_oww_metadata
 import em_player
 import em_tasks
 import em_timers
+import em_tts_audio
+import em_turn_record
 import em_turnclock
 import em_volume
 import em_wakeword
@@ -112,92 +115,6 @@ import em_output_mute
 VAD_SENTINEL_END     = "vad_end"
 VAD_SENTINEL_TIMEOUT = "vad_no_speech_timeout"
 
-# ── Per-turn trace ─────────────────────────────────────────────────────────────
-# Collects timestamps and key metrics through a voice turn and emits a single
-# structured [TURN] log line at completion. Makes it possible to see at a glance
-# where time is going and whether quality correlates with any specific stage.
-#
-# All times are offsets in milliseconds from t0 (turn start / wake detected).
-# -1 means the stage was not reached in this turn.
-
-import dataclasses
-
-@dataclasses.dataclass
-class TurnTrace:
-    trigger:          str   = ""      # "wakeword(0.522)" or "button"
-    t0:               float = 0.0     # turn start (time.monotonic())
-    t_first_frame_ms: int   = -1      # ms from t0 to first real audio frame
-    # ms from t0 to HA's STT_VAD_START. Stays -1 when HA's VAD never engaged,
-    # which is the whole point of recording it: that is the turn shape that
-    # runs to HA's 15s cap, and until now nothing distinguished it from a turn
-    # HA endpointed properly. It is also the number the fallback's grace
-    # window should be tuned from — 2.5s is currently set against a single
-    # measured turn (1.077s) plus microVAD's floor of ~1.06s.
-    t_vad_start_ms:   int   = -1
-    t_vad_end_ms:     int   = -1      # ms from t0 to VAD sentinel received
-    audio_frames:     int   = 0       # number of PCM frames sent to HA
-    t_stt_ms:         int   = -1      # ms from t0 to STT result received
-    stt_text:         str   = ""      # STT transcript
-    t_tts_url_ms:     int   = -1      # ms from t0 to TTS URL received
-    t_tts_fetched_ms: int   = -1      # ms from t0 to TTS audio fetched+decoded
-    tts_bytes:        int   = 0       # decoded PCM bytes
-    t_playback_ms:    int   = -1      # ms from t0 to playback started
-    t_complete_ms:    int   = -1      # ms from t0 to turn complete
-    # HA-side segment timings, derived from the marks above at emit time.
-    # Broken out because "the turn felt slow" needs to point at a stage:
-    # ha_think = HA's own STT+intent time, tts_gen = how long HA took to
-    # produce the audio URL after deciding what to say, fetch = our pull
-    # of that audio. Together they separate "HA was slow" from "we were".
-    ha_think_ms:      int   = -1
-    tts_gen_ms:       int   = -1
-    fetch_ms:         int   = -1
-    outcome:          str   = ""      # "ok", "no_speech", "cancelled", "barged", "tts_error", "timeout"
-    # Wake detection detail (model, score, threshold, noise_floor) popped
-    # from device.last_wake at turn start — None for button/continuation
-    # turns. Persisted with the turn for threshold tuning and model A/Bs.
-    wake_info:        Optional[dict] = None
-
-    def elapsed_ms(self) -> int:
-        return int((time.monotonic() - self.t0) * 1000)
-
-    def mark(self, attr: str) -> None:
-        """Record current elapsed time into the named timestamp field."""
-        setattr(self, attr, self.elapsed_ms())
-
-    def derive(self) -> None:
-        """
-        Fill the HA-side segment durations from the absolute marks. Pure
-        arithmetic on values already captured — no extra timing calls.
-        """
-        if self.t_vad_end_ms >= 0 and self.t_stt_ms >= 0:
-            self.ha_think_ms = self.t_stt_ms - self.t_vad_end_ms
-        if self.t_stt_ms >= 0 and self.t_tts_url_ms >= 0:
-            self.tts_gen_ms = self.t_tts_url_ms - self.t_stt_ms
-        if self.t_tts_url_ms >= 0 and self.t_tts_fetched_ms >= 0:
-            self.fetch_ms = self.t_tts_fetched_ms - self.t_tts_url_ms
-
-    def emit(self) -> None:
-        """Emit a single structured [TURN] log line."""
-        self.derive()
-
-        def fmt(v: int) -> str:
-            return f"+{v}ms" if v >= 0 else "—"
-
-        audio_ms = self.audio_frames * 80  # each frame is 80ms at 16kHz
-        log.info(
-            f"[TURN] trigger={self.trigger} outcome={self.outcome} "
-            f"total={fmt(self.t_complete_ms)} "
-            f"first_frame={fmt(self.t_first_frame_ms)} "
-            f"vad_start={fmt(self.t_vad_start_ms)} "
-            f"vad_end={fmt(self.t_vad_end_ms)} audio={self.audio_frames}frames/{audio_ms}ms "
-            f"stt={fmt(self.t_stt_ms)} text={self.stt_text!r} "
-            f"tts_url={fmt(self.t_tts_url_ms)} "
-            f"tts_fetch={fmt(self.t_tts_fetched_ms)} tts_bytes={self.tts_bytes} "
-            f"playback={fmt(self.t_playback_ms)} "
-            f"| segments: ha_think={fmt(self.ha_think_ms)} "
-            f"tts_gen={fmt(self.tts_gen_ms)} fetch={fmt(self.fetch_ms)}"
-        )
-
 # Frames to discard from voice_queue at the start of each turn.
 # The stream no longer stops at wake, so voice_queue contains the tail of
 # "...Jarvis" before the command arrives. N×80ms of bleed removed upfront.
@@ -205,8 +122,6 @@ class TurnTrace:
 # tail bleeds into transcripts.
 VOICE_PREROLL_DISCARD = 3
 
-# The rate the device plays: TTS is asked for, and decoded to, exactly this.
-WIRE_RATE = 48000
 from esphome.satellite_server import SatelliteServerProtocol, serve, _HANDLED
 from esphome.feature_flags import (
     MediaPlayerEntityFeature,
@@ -261,6 +176,8 @@ MEDIA_PLAYER_KEY = 1
 EVENT_KEY        = 2   # action-button hold, as an HA event entity
 AMBIENT_LUX_KEY  = 3   # TSL2540 ambient light, as an HA sensor
 MIC_MUTED_KEY    = 4   # the mic mute button, as a read-only binary sensor (#438)
+CPU_TEMP_KEY     = 5   # the CPU thermal zone (cpuTempC), as an HA sensor
+MAX_TEMP_KEY     = 6   # the hottest thermal zone now (maxTempC), as an HA sensor
 
 # Press types the event entity advertises. double/triple were parked because
 # detecting them means delaying the single press by the multi-tap window to
@@ -427,7 +344,7 @@ class EchoMuseSatellite(SatelliteServerProtocol):
         # default: see em_earlytts for why this is the user's choice).
         self._stream_reply      = False
         self._conversation_id:  str = ""
-        self._trace:            "TurnTrace | None" = None
+        self._trace:            "em_turn_record.TurnTrace | None" = None
         # Set on VOICE_ASSISTANT_INTENT_END — the reliable "STT + intent
         # resolution have genuinely completed" marker. Used to distinguish a
         # real terminal RUN_END from a premature/duplicate one that HA can
@@ -545,6 +462,10 @@ class EchoMuseSatellite(SatelliteServerProtocol):
         return self._device_has("ambient_light")
 
     @property
+    def _thermal_capable(self) -> bool:
+        return self._device_has("thermal")
+
+    @property
     def _mic_capable(self) -> bool:
         return self._device_has("mic")
 
@@ -622,12 +543,12 @@ class EchoMuseSatellite(SatelliteServerProtocol):
             # supported_formats: tells HA to run TTS and announcement audio
             # through its ffmpeg proxy and hand us a URL already at the wire
             # format, 48kHz mono S16 — as WAV, which is that PCM behind a
-            # header, so _stream_tts_audio passes it straight through with no
+            # header, so em_tts_audio.stream passes it straight through with no
             # decoder to hold audio back between sentences (em_wav). It was
             # FLAC, copied from Voice PE, which decodes on its own device.
             # Harmless on HA versions that ignore it: anything else is decoded
             # by ffmpeg.
-            _fmt = dict(format="wav", sample_rate=WIRE_RATE,
+            _fmt = dict(format="wav", sample_rate=em_tts_audio.WIRE_RATE,
                         num_channels=1, sample_bytes=2)
             yield api_pb2.ListEntitiesMediaPlayerResponse(
                 object_id="media_player",
@@ -678,6 +599,24 @@ class EchoMuseSatellite(SatelliteServerProtocol):
                     device_class="illuminance",
                     state_class=1,   # STATE_CLASS_MEASUREMENT
                 )
+            # The chip, not the room: diagnostics, off until enabled in HA.
+            if self._thermal_capable:
+                for object_id, key, name in (
+                    ("cpu_temperature", CPU_TEMP_KEY, "CPU Temperature"),
+                    ("hottest_zone_temperature", MAX_TEMP_KEY,
+                     "Hottest Zone Temperature"),
+                ):
+                    yield api_pb2.ListEntitiesSensorResponse(
+                        object_id=object_id,
+                        key=key,
+                        name=name,
+                        unit_of_measurement="°C",
+                        accuracy_decimals=1,
+                        device_class="temperature",
+                        state_class=1,   # STATE_CLASS_MEASUREMENT
+                        entity_category=api_pb2.ENTITY_CATEGORY_DIAGNOSTIC,
+                        disabled_by_default=True,
+                    )
             # Read-only (#438): a writable entity would be a remote unmute.
             if self._mic_capable:
                 yield api_pb2.ListEntitiesBinarySensorResponse(
@@ -727,6 +666,7 @@ class EchoMuseSatellite(SatelliteServerProtocol):
                 active_wake_words=[self.oww_model_id] if enabled else [],
                 max_active_wake_words=1,
             )
+            em_wakeword.reread_stale_select(srv, self.disconnect)
             return
 
         if isinstance(msg, api_pb2.VoiceAssistantSetConfiguration):
@@ -1238,7 +1178,7 @@ class EchoMuseSatellite(SatelliteServerProtocol):
         try:
             await em_announce.play_media(
                 media_id,
-                fetch=_fetch_tts_audio,
+                fetch=em_tts_audio.fetch,
                 play=self._announce_play_cb(),
                 log_name=self._log_name,
             )
@@ -1289,14 +1229,14 @@ class EchoMuseSatellite(SatelliteServerProtocol):
 
         await em_announce.run(
             media_id,
-            fetch=_fetch_tts_audio,
+            fetch=em_tts_audio.fetch,
             play=self._announce_play_cb(),
             on_finished=reply,
             log_name=self._log_name,
             preannounce_media_id=preannounce_media_id,
             # The Echo listens straight after this message, so its quiet
             # tail is time the person waits before they can answer.
-            tail=((lambda pcm: em_announce.set_trailing_quiet(pcm, WIRE_RATE))
+            tail=((lambda pcm: em_announce.set_trailing_quiet(pcm, em_tts_audio.WIRE_RATE))
                   if start_conversation else None),
         )
 
@@ -1339,7 +1279,7 @@ class EchoMuseSatellite(SatelliteServerProtocol):
         device,            # em_controller.Device — avoids circular import
         on_thinking,       # async callable()
         post_turn_play,    # async callable(pcm_chunks) -> decoded byte count
-        trace: "TurnTrace | None" = None,
+        trace: "em_turn_record.TurnTrace | None" = None,
         preroll_discard: int = VOICE_PREROLL_DISCARD,
         wake_word_phrase: str = "",
     ) -> None:
@@ -1439,6 +1379,13 @@ class EchoMuseSatellite(SatelliteServerProtocol):
                 conversation_id=self._conversation_id,
                 flags=VOICE_REQUEST_FLAGS_WAKE_WORD_DONE,
                 wake_word_phrase=wake_word_phrase,
+                # HA 2026.12 scales the mic audio by volume_multiplier
+                # (core #190096). Left unset it decodes as 0.0, which is
+                # digital silence: no VAD start, then no text recognized.
+                # 1.0 is ESPHome's own default.
+                audio_settings=api_pb2.VoiceAssistantAudioSettings(
+                    volume_multiplier=1.0,
+                ),
             ))
 
             # ── Stream mic audio from device.voice_queue ──────────────────
@@ -1545,10 +1492,10 @@ class EchoMuseSatellite(SatelliteServerProtocol):
                 try:
                     if trace:
                         trace.t_playback_ms = trace.elapsed_ms()
-                    chunks = _stream_tts_audio(self._tts_audio_url)
+                    chunks = em_tts_audio.stream(self._tts_audio_url)
                     if self._tts_streamed_early:
-                        # Same reasoning as _stream_tts_audio wrapping
-                        # _stream_tts_audio_once below: closed explicitly so an
+                        # Same reasoning as em_tts_audio.stream wrapping
+                        # em_tts_audio._stream_once below: closed explicitly so an
                         # aborted early stream's pending fetch is cancelled now,
                         # not whenever the generator is collected.
                         chunks = em_earlytts.abortable_stream(chunks, self._tts_abort)
@@ -1699,7 +1646,7 @@ class EchoMuseSatellite(SatelliteServerProtocol):
                     "tts_bytes":      trace.tts_bytes,
                     "stt_text":       trace.stt_text,
                 }
-                await _persist_turn(device, turn_record)
+                await em_turn_record.persist_turn(device, turn_record)
                 device.turn_history.append(turn_record)
                 try:
                     await em_events.push({
@@ -1838,6 +1785,10 @@ class EchoMuseSatellite(SatelliteServerProtocol):
         # the turn streams ungated exactly as before.
         vad = em_speechgate.new_turn()
         gate = em_speechgate.SpeechGate() if vad is not None else None
+        # Whether the early beam lock in the gate branch below has fired
+        # this turn: at most one per turn, however many frames clear the
+        # room's noise floor while the gate is still holding.
+        early_locked = False
 
         def _is_speech(chunk: bytes) -> bool:
             samples = np.frombuffer(chunk, dtype=np.int16)
@@ -1999,6 +1950,26 @@ class EchoMuseSatellite(SatelliteServerProtocol):
                         speech_seen = True
                         log.info(f"[{self._log_name}] Speech gate {gate.summary()}, p={prob:.2f}")
                         em_tasks.spawn(device.beam_lock())
+                    elif not gate.open and not early_locked and _is_speech(payload):
+                        # The stream this loop is scoring can be the quiet one
+                        # a mic restart leaves behind: mic_start without
+                        # lock_mic (continuation turns, the defensive
+                        # restarts, any TTS restart) resets the beam to ch6
+                        # omni, ~14 dB under a locked beam — quiet enough that
+                        # Silero never scores it as speech, so a lock that
+                        # waits for the gate to open never happens while the
+                        # gate waits for loud audio only a lock can give it:
+                        # deadlock, a turn in four no_speech on the Dot 2
+                        # (#1285). Lock on the first frame above the room's
+                        # noise floor — the same 3×-floor discriminator the
+                        # no-speech timeout uses; the device no-ops the lock
+                        # above when the gate later opens on a beam this
+                        # already locked. Must NOT set speech_seen: while the
+                        # gate holds, it owns the no-speech timeout, so a
+                        # stream the gate never opens still ends no_speech.
+                        early_locked = True
+                        log.info(f"[{self._log_name}] Early beam lock (RMS speech while gate held)")
+                        em_tasks.spawn(device.beam_lock())
                 for payload in frames:
                     # Every frame, not just until the first hit: the controller's
                     # own endpoint needs to know when speech LAST was, not only
@@ -2079,7 +2050,7 @@ class EchoMuseSatellite(SatelliteServerProtocol):
             # Validation tooling: when NS_DEBUG_DIR is set, persist what
             # STT actually received next to what the mic actually sent.
             em_ns.dump_debug_pair(self._log_name, bytes(ns_debug_raw), bytes(ns_debug_out))
-            # Hand the captured utterance to _persist_turn, which owns the
+            # Hand the captured utterance to em_turn_record.persist_turn, which owns the
             # write (it has the rowid the filename is keyed on). In `finally`
             # so a cancelled or errored turn still saves what it heard —
             # those are exactly the turns worth listening back to.
@@ -2201,86 +2172,6 @@ class EchoMuseSatellite(SatelliteServerProtocol):
         self._barrier.abort()
 
 
-# ─── TTS audio fetch ─────────────────────────────────────────────────────────
-
-from em_audio_stream import _stream_tts_audio
-
-
-async def _fetch_tts_audio(url: str) -> bytes:
-    """
-    Fetch TTS audio from HA and decode to 48kHz mono S16_LE PCM — the
-    device wire rate, so downstream (EQ → stream) never resamples.
-
-    Uses ffmpeg subprocess — handles MP3, WAV, FLAC, OGG transparently
-    regardless of which TTS provider HA is configured with. When HA honours
-    our declared supported_formats the URL already serves 48kHz mono WAV
-    and the -ar here is a no-op; otherwise ffmpeg's proper resampler does
-    the conversion (better than the numpy linear interpolation this
-    replaced, which cost ~2dB above 8kHz).
-
-    Requires ffmpeg in PATH (installed via Dockerfile apt-get).
-    """
-    import aiohttp
-    # One retry on fetch failure — observed intermittent tts_proxy fetch
-    # failures (outcome=tts_error, tts_bytes=0) where the URL was valid and
-    # the very next turn fetched fine. A single 0.5s-backoff retry converts
-    # those from a silent dead turn into ~1s of extra latency.
-    last_exc: Exception | None = None
-    for attempt in range(2):
-        try:
-            async with aiohttp.ClientSession() as session:
-                # 60s, not 10s: HA's tts_proxy generates the audio while we
-                # hold this GET open, so this is a synthesis deadline, not a
-                # download one. Whether that shows up here or in tts_gen
-                # depends on the engine — a streaming-capable one hands over
-                # the URL early and does the work during the fetch, which is
-                # how a long response (a read-aloud story) blew the old 10s
-                # cap. Reported by @kopiro in #28.
-                #
-                # Voice-turn TTS no longer uses this buffered helper, but
-                # standalone announcements still do.
-                async with session.get(url, timeout=aiohttp.ClientTimeout(total=60)) as resp:
-                    resp.raise_for_status()
-                    audio_bytes = await resp.read()
-            break
-        except Exception as e:
-            last_exc = e
-            if attempt == 0:
-                log.warning(f"_fetch_tts_audio: fetch failed ({e}) — retrying once")
-                await asyncio.sleep(0.5)
-    else:
-        raise last_exc
-
-    log.debug(f"_fetch_tts_audio: fetched {len(audio_bytes)}b, decoding via ffmpeg")
-
-    proc = await asyncio.create_subprocess_exec(
-        "ffmpeg", "-hide_banner", "-loglevel", "error",
-        "-i", "pipe:0",
-        "-f", "s16le", "-ar", str(WIRE_RATE), "-ac", "1",
-        "pipe:1",
-        stdin=asyncio.subprocess.PIPE,
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-    )
-    # C1b fix (2026-07-05 review): the aiohttp fetch above is capped at 10s,
-    # but proc.communicate() had no timeout at all — if ffmpeg wedges on
-    # malformed/truncated input, this could hang the turn indefinitely with
-    # no way out. Cheap insurance: 15s cap, kill the process on timeout.
-    try:
-        pcm, err = await asyncio.wait_for(
-            proc.communicate(input=audio_bytes), timeout=15.0
-        )
-    except asyncio.TimeoutError:
-        proc.kill()
-        await proc.wait()
-        raise RuntimeError("ffmpeg decode timed out after 15s")
-    if proc.returncode != 0:
-        raise RuntimeError(f"ffmpeg decode failed: {err.decode()[:200]}")
-
-    log.debug(f"_fetch_tts_audio: decoded to {len(pcm)}b PCM (48kHz mono S16_LE)")
-    return pcm
-
-
 # ─── DeviceESPhomeServer ─────────────────────────────────────────────────────
 
 class DeviceESPhomeServer:
@@ -2324,6 +2215,7 @@ class DeviceESPhomeServer:
         self.wake_word_enabled: bool = True
         # What HA last read of it, None until it asks (em_wakeword.ha_needs_refresh).
         self.wake_word_told: bool | None = None
+        self.ha_select_stale = False  # em_wakeword.reread_stale_select
         # Injected by device_connected(); applies HA's wake word choice
         # synchronously. None when no device is connected.
         self._set_wake_word = None
@@ -2738,193 +2630,14 @@ async def record_dropped_wake(device, trigger_label: str, wake_info) -> None:
     Record a wake that never became a turn because the device has no HA
     behind it, and arm the ring cue for it.
 
-    The turn path reaches `_record_dropped_turn` by starting a turn and
+    The turn path reaches `em_turn_record.record_dropped_turn` by starting a turn and
     finding nothing there; this is the same event caught one step earlier,
     where the device stands down before holding the voice lock. Both must
     record it, or wakes during an HA outage vanish from the activity history
     depending on which path noticed — the events most worth seeing in a trend
     review, distinguishable from a device that heard nothing only by this row.
     """
-    await _record_dropped_turn(device, trigger_label, wake_info)
-
-
-async def _record_dropped_turn(device, trigger_label: str, wake_info) -> None:
-    """
-    Persist a stub record for a turn that never started (no ESPHome server /
-    no HA connection). Without this, wakes during an HA outage would vanish
-    from the activity history — exactly the "device woke but nothing
-    happened" events worth seeing in a trend review.
-
-    Also surfaces the outcome to the turn loop's ring cleanup, the same way a
-    completed turn does — the user standing in front of the device is the one
-    with no other way to find out. Without it the ring lit and cleared inside
-    a few milliseconds, which is the "looked like a glitch" failure ack_anim
-    was added for, on a device that will not answer until HA connects.
-    """
-    wi = wake_info or {}
-    turn_record = {
-        "ts":             time.time(),
-        "trigger":        trigger_label,
-        "wake_model":     wi.get("model"),
-        "wake_score":     wi.get("score"),
-        "wake_threshold": wi.get("threshold"),
-        "noise_floor":    wi.get("noise_floor"),
-        "outcome":        "no_ha",
-        "total_ms":       0,
-    }
-    await _persist_turn(device, turn_record)
-    device.turn_history.append(turn_record)
-    device.last_turn_outcome = turn_record["outcome"]
-
-
-async def _save_utterance(device, turn_id: int, turn_record: dict) -> None:
-    """
-    Write the turn's captured mic audio (if saveUtterances is on) to
-    recordings/ and record the filename on the turn row.
-
-    Runs after the insert because the filename is keyed on the rowid. The
-    buffer is consumed here — a turn that never streamed audio must not
-    inherit the previous turn's recording, and holding ~1MB of speech on
-    the Device past its one use has no upside.
-
-    Best-effort throughout: a full disk or a read-only volume costs the
-    recording, never the turn.
-    """
-    pcm = getattr(device, "last_utterance_pcm", None)
-    device.last_utterance_pcm = None
-    if not pcm:
-        return
-    try:
-        name = await asyncio.get_running_loop().run_in_executor(
-            None, em_recordings.save, device.device_id, turn_id, pcm
-        )
-    except Exception as e:
-        log.warning(f"[{device.device_id}] Utterance save failed: {e}")
-        return
-    if not name:
-        return
-    turn_record["audio_file"] = name
-    try:
-        await asyncio.get_running_loop().run_in_executor(
-            None, db.set_turn_audio, turn_id, name
-        )
-    except Exception as e:
-        log.warning(f"[{device.device_id}] Utterance link failed: {e}")
-        return
-    log.info(
-        f"[{device.device_id}] Utterance saved: {name} "
-        f"({em_recordings.duration_ms(len(pcm)) / 1000:.1f}s)"
-    )
-
-
-async def _persist_turn(device, turn_record: dict) -> None:
-    """
-    Write a completed turn to SQLite (survives controller restarts) and
-    remember the rowid on the device so the firmware's asynchronous
-    playback_stats report — which lands after the turn has already been
-    recorded — can attach its underrun count to this turn. Best-effort:
-    a DB hiccup must never take down the voice pipeline.
-    """
-    loop        = asyncio.get_running_loop()
-    played      = (turn_record.get("playback_ms") or -1) >= 0
-    pending     = device.pending_playback_stats
-    device.pending_playback_stats = None
-    if played and pending is not None and loop.time() - pending[0] < 30.0:
-        # Device reported this playback's stats before the turn row existed
-        # (its buffer drained ahead of our overestimated drain sleep).
-        turn_record["playback_periods"] = pending[1]
-        turn_record["underruns"]        = pending[2]
-        # v7 delivery detail (tuple len 5 from firmware >= v2.9.6; older
-        # stashes are 3-tuples and simply carry none of this).
-        if len(pending) >= 5:
-            pstats = pending[3] or {}
-            turn_record["min_depth"]     = pstats.get("minDepth")
-            turn_record["prime_wait_ms"] = pstats.get("primeWaitMs")
-            turn_record["recv_span_ms"]  = pstats.get("recvSpanMs")
-            turn_record["max_gap_ms"]    = pstats.get("maxGapMs")
-            turn_record["bytes_recv"]    = pstats.get("bytesRecv")
-            if pending[4] is not None and pending[4] >= 0:
-                turn_record["delivery_ms"] = pending[4]
-            turn_record["send_ms"] = device.playback_send_ms
-            turn_record["eq_ms"]   = device.playback_eq_ms
-        pending = None
-    # On-device shadow comparison (schema v13): when THIS controller woke, did
-    # the device's own scoring agree, and how far apart were they? Correlated
-    # here rather than at detection time on purpose — the device's crossing
-    # report travels over the control plane and can land after the wake it
-    # belongs to, and by turn end it has had seconds to arrive.
-    #
-    # dev_shadow records whether the device was scoring at all, so a NULL score
-    # beside a 1 is a genuine miss while a NULL beside a NULL is just absence of
-    # data. Only for wake-triggered turns: a button press has no wake instant to
-    # compare against, and writing 0 there would invent a miss.
-    wake_mono = device.last_wake_mono
-    device.last_wake_mono = None
-    if wake_mono is not None and str(turn_record.get("trigger", "")).startswith("wakeword"):
-        dev_score, dev_delta = device.shadow.match(wake_mono)
-        turn_record["dev_shadow"]        = 1 if device.shadow.active else None
-        turn_record["dev_wake_score"]    = dev_score
-        turn_record["dev_wake_delta_ms"] = dev_delta
-        # The bar the DEVICE was using. Without it a non-crossing cannot be
-        # judged: this controller may have woken at a lower barge-in threshold,
-        # which the device was never asked to match.
-        turn_record["dev_threshold"]     = device.shadow.threshold
-        if device.shadow.active:
-            log.info(
-                f"[{device.device_id}] shadow comparison: controller "
-                f"{turn_record.get('wake_score')} vs device "
-                f"{dev_score if dev_score is not None else 'MISS'}"
-                + (f" ({dev_delta:+d}ms)" if dev_delta is not None else "")
-            )
-        # owwOnDevice="on" inverts the question. The device triggered this
-        # turn, so the side that can be missing is OURS: a NULL here is a wake
-        # this controller did not hear, which is the direction that argues
-        # on-device scoring is worth its ~38% of a core. Only recorded when the
-        # device actually drove the turn — on a controller-triggered turn the
-        # column does not apply, and writing our own score into it would make
-        # every row agree with itself.
-        # A privately listening Echo sends this controller nothing to score,
-        # so there is no comparison to make and no miss to record.
-        if (str(turn_record.get("trigger", "")).startswith("wakeword-dev")
-                and not getattr(device, "private_listening", False)):
-            ctrl_score, ctrl_delta = device.ctrl_shadow.match(wake_mono)
-            turn_record["ctrl_wake_score"]    = ctrl_score
-            turn_record["ctrl_wake_delta_ms"] = ctrl_delta
-            log.info(
-                f"[{device.device_id}] wake comparison: device "
-                f"{turn_record.get('wake_score')} vs controller "
-                f"{ctrl_score if ctrl_score is not None else 'MISS'}"
-                + (f" ({ctrl_delta:+d}ms)" if ctrl_delta is not None else "")
-            )
-
-    # Surface the outcome to the turn loop's ring cleanup. Without this
-    # every ending looks identical to the user — "I didn't hear you",
-    # "HA errored" and "done, nothing to say" all just turn the ring off.
-    device.last_turn_outcome = turn_record.get("outcome")
-    try:
-        turn_id = await loop.run_in_executor(
-            None, db.insert_turn, device.device_id, turn_record
-        )
-        turn_record["turn_id"] = turn_id
-        await _save_utterance(device, turn_id, turn_record)
-        if played and "underruns" not in turn_record:
-            # Playback happened but its stats haven't arrived — leave the
-            # rendezvous open for handle_control's playback_stats branch.
-            device.last_turn_id = turn_id
-    except Exception as e:
-        log.warning(f"[{device.device_id}] Failed to persist turn: {e}")
-    if pending is not None and pending[2]:
-        # Stale/unmatched stash (announcement playback) — keep its underruns
-        # in the hourly counters rather than dropping them.
-        try:
-            await loop.run_in_executor(
-                None,
-                lambda: db.bump_wake_counters(
-                    device.device_id, underruns=pending[2]
-                ),
-            )
-        except Exception:
-            pass
+    await em_turn_record.record_dropped_turn(device, trigger_label, wake_info)
 
 
 async def trigger_voice_turn(
@@ -2937,7 +2650,7 @@ async def trigger_voice_turn(
     """
     Entry point for OWW/button-triggered voice turns in esphome mode.
 
-    Called from em_controller._run_voice_locked(). Finds the active HA
+    Called from em_turn.run_voice_locked(). Finds the active HA
     connection for this device and delegates to
     EchoMuseSatellite.run_esphome_voice_turn().
 
@@ -2967,7 +2680,7 @@ async def trigger_voice_turn(
             f"[{device.device_id}] esphome: no server registered for this device "
             f"— was start_esphome_servers() called?"
         )
-        await _record_dropped_turn(device, trigger_label, wake_info)
+        await em_turn_record.record_dropped_turn(device, trigger_label, wake_info)
         return False
 
     satellite = server.get_satellite()
@@ -2976,10 +2689,10 @@ async def trigger_voice_turn(
             f"[{device.device_id}] esphome: no active HA connection — "
             f"cannot start voice turn (HA not connected to this device's port)"
         )
-        await _record_dropped_turn(device, trigger_label, wake_info)
+        await em_turn_record.record_dropped_turn(device, trigger_label, wake_info)
         return False
 
-    trace = TurnTrace(
+    trace = em_turn_record.TurnTrace(
         trigger=trigger_label, t0=time.monotonic(), wake_info=wake_info
     )
 
@@ -3014,7 +2727,7 @@ def cancel_voice_turn(device_id: str, abort_ha: bool = False,
     is going to start on this connection (barge-in during thinking). See
     EchoMuseSatellite.cancel_turn.
 
-    Called from em_controller.handle_button_event() when voice_lock is held,
+    Called from em_button_events.handle_button_event() when voice_lock is held,
     and from _barge_watcher.
     """
     server = get_server(device_id)
@@ -3099,6 +2812,7 @@ async def update_oww_model(device_id: str, model_id: str) -> None:
     server.oww_model_info = model_info
     satellite = server.get_satellite()
     if satellite is not None:
+        server.ha_select_stale = server.wake_word_enabled  # #1151
         log.info(f"[{device_id}] OWW model → {model_id} — bouncing HA "
                  f"connection to refresh the wake word configuration")
         satellite.disconnect()
@@ -3327,6 +3041,28 @@ def update_ambient_lux(device_id: str, lux) -> None:
         state=float(lux) if lux is not None else 0.0,
         missing_state=lux is None,
     ))
+
+
+def update_temperatures(device_id: str, cpu_c, max_c) -> None:
+    """
+    Push the two thermal readings to HA, off the stats report.
+
+    None is a reading the device could not take, sent as missing_state rather
+    than 0: 0 is a temperature. Older firmware reports these on stats too but
+    has no entity to receive them, hence the capability check.
+    """
+    server = _servers.get(device_id)
+    if server is None:
+        return
+    satellite = server.get_satellite()
+    if satellite is None or not satellite._thermal_capable:
+        return
+    for key, celsius in ((CPU_TEMP_KEY, cpu_c), (MAX_TEMP_KEY, max_c)):
+        satellite._send_one(api_pb2.SensorStateResponse(
+            key=key,
+            state=float(celsius) if celsius is not None else 0.0,
+            missing_state=celsius is None,
+        ))
 
 
 def get_mic_muted_and_wake_word(device_id: str) -> tuple[bool, bool]:

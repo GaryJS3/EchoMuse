@@ -24,6 +24,7 @@ import em_dbwriter
 import em_events
 import em_emos_update
 import em_firmware
+import em_release_sig
 from version import VERSION as CONTROLLER_VERSION
 from version import compare as _compare_versions
 from version import parse as _parse_version
@@ -37,7 +38,12 @@ log = logging.getLogger("echomuse.api")
 # tags, GHCR image only). /releases/latest returns whichever was published
 # most recently — fetch_firmware filters the list for the newest
 # release that is actually a device firmware release.
-GITHUB_API_URL = "https://api.github.com/repos/{repo}/releases?per_page=10"
+#
+# 100 is GitHub's maximum page. The newest GA release of each kind has to be
+# on this one page, and EA prereleases of firmware and emOS sit ahead of it:
+# at 10, the two EA releases of 2026-11-02 pushed emos-v0.10 to 12th and every
+# GA emOS install failed at Build emOS (#1090).
+GITHUB_API_URL = "https://api.github.com/repos/{repo}/releases?per_page=100"
 
 # How long to cache GitHub release info in memory (seconds).
 # DB is the persistent cache; this avoids hitting the DB on every
@@ -187,6 +193,26 @@ async def cached_firmware() -> Optional[dict]:
     return await fetch_firmware()
 
 
+async def firmware_to_install() -> Optional[dict]:
+    """
+    The release an install should send: asked of GitHub now, the cache only
+    if GitHub cannot answer.
+
+    cached_firmware refreshes by AGE, so a release published since the last
+    poll is invisible to it until the next one. Right after an add-on update
+    that is the release the user updated for: on 2026-11-03 an OTA pressed a
+    minute after updating the EA add-on to 2.27.0-ea.4 sent firmware
+    v2.19.0-ea.3. emOS installs already fetch fresh (fetch_emos); this is the
+    firmware's equivalent. An install is a deliberate request and downloads
+    from GitHub anyway, so it is not gated on the update interval.
+    """
+    fresh = await fetch_firmware()
+    if fresh:
+        return fresh
+    log.warning("[api] GitHub did not answer; installing the cached release")
+    return await cached_firmware()
+
+
 async def fetch_firmware(force: bool = False) -> Optional[dict]:
     """
     Poll the GitHub releases API and update the DB cache.
@@ -296,6 +322,11 @@ async def fetch_controller(force: bool = False) -> Optional[dict]:
         return _controller_cache
 
     loop = asyncio.get_running_loop()
+    # Disabled (#159) means no outbound call from a dashboard visit either:
+    # GET /api/releases/controller asks without `force` and falls back to
+    # the stored release. Only the poll loop forces, and it is gated already.
+    if not force and await loop.run_in_executor(None, check_interval) <= 0:
+        return _controller_cache or None
     repo = await loop.run_in_executor(
         None, db.get_config, "github_repo", "wilbowes/EchoMuse")
     headers = {"Accept": "application/vnd.github+json"}
@@ -479,6 +510,34 @@ async def poll_loop() -> None:
         await asyncio.sleep(max(interval, 1))
 
 
+async def _get(url: str, timeout: float) -> Optional[bytes]:
+    """The body of `url`, or None on any failure (logged)."""
+    try:
+        async with aiohttp.ClientSession(
+            max_field_size=DOWNLOAD_MAX_FIELD_SIZE,
+        ) as session:
+            async with session.get(
+                url, timeout=aiohttp.ClientTimeout(total=timeout),
+            ) as resp:
+                if resp.status != 200:
+                    log.error(f"[api] Download failed: HTTP {resp.status} for {url}")
+                    return None
+                return await resp.read()
+    except Exception as e:
+        log.error(f"[api] Download exception for {url}: {e}")
+        return None
+
+
+# Why the last download of a URL was refused, for the caller's error message.
+_refused: dict[str, str] = {}
+
+
+def why_failed(download_url: str, default: str) -> str:
+    """The refusal reason for a failed download(), else `default`."""
+    why = _refused.get(download_url)
+    return f"Refused: {why}" if why else default
+
+
 async def download(download_url: str,
                         version: str = "") -> Optional[bytes]:
     """
@@ -492,35 +551,39 @@ async def download(download_url: str,
     `version` is optional so a caller with only a URL still works; it simply
     does not get the cache. Nothing here can fail an update: a cache miss, an
     unwritable directory or a corrupt entry all end in an ordinary download.
+
+    Once em_release_sig has a key, the asset must carry a valid signature,
+    cache hit or not; a refusal returns None and why_failed() says why.
     """
+    loop = asyncio.get_event_loop()
+    data = None
     if version:
-        cached = await asyncio.get_event_loop().run_in_executor(
-            None, em_firmware.read, version
-        )
-        if cached is not None:
-            return cached
+        data = await loop.run_in_executor(None, em_firmware.read, version)
+    from_cache = data is not None
+    if data is None:
+        log.info(f"[api] Fetching binary: {download_url}")
+        data = await _get(download_url, 120)
+        if not data:
+            return None
 
-    log.info(f"[api] Fetching binary: {download_url}")
-    try:
-        async with aiohttp.ClientSession(
-            max_field_size=DOWNLOAD_MAX_FIELD_SIZE,
-        ) as session:
-            async with session.get(
-                download_url,
-                timeout=aiohttp.ClientTimeout(total=120),
-            ) as resp:
-                if resp.status != 200:
-                    log.error(f"[api] Binary download failed: HTTP {resp.status}")
-                    return None
-                data = await resp.read()
-    except Exception as e:
-        log.error(f"[api] Binary download exception: {e}")
-        return None
+    sig = None
+    if em_release_sig.enforced():
+        if from_cache:
+            sig = await loop.run_in_executor(None, em_firmware.read_sig, version)
+        if sig is None:
+            sig = await _get(download_url + em_release_sig.SIG_SUFFIX, 15)
+        why = em_release_sig.problem(download_url, data, sig)
+        if why:
+            _refused[download_url] = why
+            log.error(f"[api] REFUSED {download_url}: {why}")
+            return None
+        _refused.pop(download_url, None)
 
-    if version and data:
+    if version and not from_cache:
         # Off the event loop: hashing and writing 10MB blocks it for long
         # enough to delay speaker frames, and this runs during an OTA.
-        await asyncio.get_event_loop().run_in_executor(
-            None, em_firmware.write, version, data
-        )
+        await loop.run_in_executor(
+            None, lambda: em_firmware.write(version, data, sig=sig))
+    elif version and sig:
+        await loop.run_in_executor(None, em_firmware.write_sig, version, sig)
     return data

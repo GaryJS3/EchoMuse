@@ -4,8 +4,9 @@ The firmware is one binary. At start-up it works out which board it is on,
 looks up where that board's parts are **by name**, and opens what it found.
 Adding a board means describing it in one file; the drivers stay as they are.
 
-Two boards are described: the Echo Dot 2nd gen (`biscuit`) and the Echo 2nd
-gen (`radar`). This page is for anyone trying the firmware on something else.
+Three boards are described: the Echo Dot 2nd gen (`biscuit`), the Echo 2nd
+gen (`radar`) and the Echo Dot 3rd gen (`donut`). This page is for anyone
+trying the firmware on something else.
 
 Related reading: [`porting/README.md`](../porting/README.md) for the scripts
 that profile an unsupported Echo, and
@@ -44,6 +45,7 @@ protocol a board has to speak.
 | Microphone and speaker PCMs | ALSA stream name | `/proc/asound/pcm` |
 | Ambient light sensor | driver name on the i2c or IIO bus, plus the attribute that reads lux | `/sys/bus/i2c/devices/*/name`, `/sys/bus/iio/devices/*/name` |
 | Mute button LED | sysfs GPIO number | stated by the board |
+| Microphone mutes | ADC mute mixer control names | stated by the board (`MicMutes`) |
 | Bluetooth controller | HCI device path | stated by the board |
 | Codec routes and mic input levels | mixer control names and values | stated by the board (`Routes`, `InputGains`) |
 | Speaker | amp switch, hardware volume and its mute and 0dB values, the jack table, amp mute control, codec filter, bass band | stated by the board (`Speaker`) |
@@ -61,8 +63,8 @@ is safe to run next to a running firmware. On a Dot 2:
 
 ```
 board: biscuit
-dot keys: "mtk-kpd" at /dev/input/event1
-volume keys: "keys" at /dev/input/event2
+keys: "mtk-kpd" at /dev/input/event1
+keys: "keys" at /dev/input/event2
 led ring: "is31fl3236" at /sys/bus/i2c/devices/0-003f
 capture: "TLV320AIC3101 Capture" at card 0 device 24
 playback: "TLV320AIC3204 Playback" at card 0 device 23
@@ -122,7 +124,7 @@ the steps below ask for.
 
 These are still written for the Dot 2 inside the drivers. A board that
 differs in any of them needs code, and the description will grow to hold
-them as the second board is added.
+them as boards are added.
 
 - **Microphone format.** The layout is the board's (`Mics`: the channel
   count, each edge microphone's channel and angle, the centre one if any, and
@@ -132,7 +134,6 @@ them as the second board is added.
   whose capture is different states no capture PCM and runs as a speaker: no
   `mic` capability, its listening reported as degraded with the reason, and
   no voice turn from the button.
-- **The ADC mute.** Mute writes the Dot 2's eight ADC mute controls by name.
 - **The speaker's start-up order** around the amp, the volume and a board's
   hardware mute, which is shared.
 - **Start-up order.** Some boards need one PCM opened before another. The
@@ -161,10 +162,12 @@ or not the chip is soldered on. The Dot 2 lists two light sensors and has
 one. A name with a working attribute behind it is a part; a name alone is
 not.
 
-**A device node existing does not mean the hardware is behind it.**
-`/dev/stpbt` is MediaTek's combo-chip Bluetooth node. It is present on the
-Dot 3 too, where the radio is a different chip. That is why each board states
-its Bluetooth device.
+**A device node existing does not say how it behaves.** `/dev/stpbt` is
+MediaTek's combo-chip Bluetooth node on the Dot 2 and the Dot 3 both, but the
+Dot 3's driver returns 0 bytes from `read()` when nothing is queued where the
+Dot 2's blocks, and reading it as a file ended every session at its first
+command. That is why each board states its Bluetooth device and how it is
+read.
 
 **Resolve keys by device name, not by what a device claims to support.** On
 the Dot 2 both input devices advertise the volume-down key, and only one of
@@ -194,7 +197,7 @@ how many units a value was read from.
 ## What reaches the controller
 
 A part that was not found by name is reported to the controller once per
-start, as a warning in the device's log on the dashboard: `[board] dot keys:
+start, as a warning in the device's log on the dashboard: `[board] keys:
 no input device named "mtk-kpd"; using /dev/input/event1 as on every unit
 measured`. A device no board matched reports `[board] not identified`. If you
 see either on a Dot 2, please open an issue with the output of `server board`.
@@ -258,7 +261,7 @@ An MT8167 board with its own layout; no input device or PCM shares the Dot
 
 - **Buttons.** `gpio-keys` carries the action button (`KEY_HELP`) and the
   volume pair, and autorepeats while a key is held; `gpio-privacy`, Amazon's
-  privacy driver, delivers the mute button. The mute LED is the privacy
+  privacy driver, delivers the mute button. The button flips a hardware latch (`state`) and the driver reports one `KEY_MUTE` 200 ms after the last flip, so the firmware sets its mute from `state` rather than toggling per event. The mute LED is the privacy
   driver's own, so the board states no mute LED GPIO: GPIO 444 here is an
   audio pin, and exporting it silences the amplifier until reboot.
 - **Speaker.** `DL1_Playback` into a TAS2770, which has no amp switch. Its
@@ -274,9 +277,26 @@ An MT8167 board with its own layout; no input device or PCM shares the Dot
   at 48kHz, and it **must be open before the microphones**: the other way
   round the amplifier loses its clock until reboot. The board states it as
   `Loopback`; if it is not found the microphones are not opened at all.
-  Echo cancellation uses the software reference for now.
+  It is also the echo canceller's reference, once the firmware has measured
+  the echo delay from the audio, and the software reference until then:
+  26-28 dB of cancellation against 8.5-17 dB (41C8, 2026-11-07). The firmware
+  reads it a period at a time, because a whole-buffer read repeated stale
+  audio.
 - **Light sensor.** tsl2572 on the IIO bus, `in_illuminance0_input`, which
   reads lux as a decimal. The i2c bus also lists an opt3001 with no driver
   bound.
-- **Bluetooth.** `/dev/stpbt` exists, but the radio behind it reads
-  differently from the Dot 2's, so no HCI device is stated yet.
+- **Bluetooth.** `/dev/stpbt`, MediaTek's node as on the Dot 2, but its
+  driver (`btmtk_fops_*` in the kernel log) returns 0 bytes from `read()`
+  when nothing is queued, so the firmware reads it through `poll(2)`
+  (@Starker3, #1044). Measured on one unit under stock FireOS 6.5.7.5
+  (2026-10-24): the proxy ran with 0 HCI errors, and Home Assistant saw 24
+  BLE devices through it in 30 s against 7 through its own adapter. The
+  driver is a module, `btmtksdio.ko`, for the MT7668 that also carries the
+  WiFi; emOS loads it after the WiFi modules and makes the node from its
+  uevent. Measured on 41C8 under emOS (2026-11-07): the scan starts about
+  30 s after power-on with no HCI errors, and Home Assistant takes adverts
+  through the Echo's proxy.
+- **Bluetooth address.** Each Echo's own, from idme `bt_mac_addr`, is loaded
+  into the chip at the start of every Bluetooth session; without it every
+  Dot 2 shares one default address. A new board gets this if its idme has
+  the address.

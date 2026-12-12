@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 import numpy as np
 from aiohttp import web
 
-import em_audio_stream
+import em_tts_audio
 import em_speechgate
 import em_turnclock
 
@@ -259,8 +259,10 @@ class ExternalVoiceBackend:
                               outcome=turn.outcome, total_ms=(time.monotonic() - started) * 1000,
                               audio_ms=turn.audio_bytes / 32, playback_ms=turn.playback_ms,
                               tts_bytes=turn.tts_bytes)
-                with contextlib.suppress(Exception):
+                try:
                     await self.persist(device, record)
+                except Exception:
+                    log.exception("[%s] External turn diagnostics failed", device.device_id)
                 device.turn_history.append(record)
                 device.last_turn_outcome = turn.outcome
             turn.finished.set()
@@ -300,7 +302,7 @@ class ExternalVoiceBackend:
         await self.send(turn.owner, turn.message("play_started"))
         log.info("[%s] External session %s playback started", turn.device.device_id, turn.session_id)
         playback_start = time.monotonic()
-        async with contextlib.aclosing(em_audio_stream._stream_tts_audio(message["audioUrl"])) as chunks:
+        async with contextlib.aclosing(em_tts_audio.stream(message["audioUrl"])) as chunks:
             count = await play(chunks)
         turn.playback_ms = (time.monotonic() - playback_start) * 1000
         turn.tts_bytes = count
@@ -328,6 +330,13 @@ class ExternalVoiceBackend:
         started = time.monotonic()
         first_audio = first_speech = last_speech = None
         speech = False
+        early_locked = False
+
+        def audible(chunk):
+            samples = np.frombuffer(chunk, dtype=np.int16).astype(np.float64) / 32768
+            rms = float(np.sqrt(np.mean(samples ** 2))) if samples.size else 0
+            return rms >= max(3 * getattr(device, "noise_floor", 0.0), 0.004)
+
         capture = bytearray() if getattr(device, "save_utterances", False) else None
         device.last_utterance_pcm = None
         try:
@@ -368,10 +377,14 @@ class ExternalVoiceBackend:
                     if gate.open and not speech:
                         speech = True
                         await device.beam_lock()
+                    elif not gate.open and not early_locked and audible(payload):
+                        # Match the upstream beam assist. Only the gate may
+                        # release PCM or suppress the no-speech timeout.
+                        early_locked = True
+                        await device.beam_lock()
                 for payload in frames:
-                    samples = np.frombuffer(payload, dtype=np.int16).astype(np.float64) / 32768
-                    rms = float(np.sqrt(np.mean(samples ** 2))) if samples.size else 0
-                    if rms >= max(3 * getattr(device, "noise_floor", 0.0), 0.004):
+                    is_speech = audible(payload)
+                    if is_speech:
                         last_speech = time.monotonic()
                         if first_speech is None:
                             first_speech = last_speech
@@ -389,7 +402,7 @@ class ExternalVoiceBackend:
                         room = em_recordings.MAX_UTTERANCE_BYTES - len(capture)
                         capture.extend(payload[:max(0, room)])
                     turn.audio_bytes += len(payload)
-                    if rms >= max(3 * getattr(device, "noise_floor", 0.0), 0.004):
+                    if is_speech:
                         turn.last_speech_bytes = turn.audio_bytes
                     await self.send(turn.owner, turn.message("audio", data=base64.b64encode(payload).decode("ascii")))
         finally:
@@ -614,7 +627,7 @@ class ExternalVoiceBackend:
         try:
             async with asyncio.timeout(5):
                 pcm = bytearray()
-                async with contextlib.aclosing(em_audio_stream._stream_tts_audio(url)) as chunks:
+                async with contextlib.aclosing(em_tts_audio.stream(url)) as chunks:
                     async for chunk in chunks:
                         if len(pcm) + len(chunk) > 48000 * 2 * 3:
                             raise ValueError("feedback exceeds three seconds")
@@ -657,7 +670,7 @@ class ExternalVoiceBackend:
         try:
             async with asyncio.timeout(TURN_TIMEOUT), device.voice_lock:
                 pcm = bytearray()
-                async with contextlib.aclosing(em_audio_stream._stream_tts_audio(url)) as chunks:
+                async with contextlib.aclosing(em_tts_audio.stream(url)) as chunks:
                     async for chunk in chunks:
                         if len(pcm) + len(chunk) > MAX_PLAY_BYTES:
                             raise ValueError("announcement too long")
